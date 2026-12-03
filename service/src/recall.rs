@@ -6,7 +6,7 @@
 //! over a bound is listed, never dropped.
 
 use crate::model::{Kind, Memory, absolute_path, block_len};
-use chrono::Utc;
+use chrono::{NaiveDate, Utc};
 use regex::Regex;
 use std::{collections::BTreeSet, path::Path, sync::LazyLock};
 
@@ -50,11 +50,35 @@ pub struct Recalled {
     pub view: &'static str,
     pub pinned: Vec<String>,
     pub returned: Vec<String>,
+    /// Paths actually exposed as index lines, excluding collapsed counts.
+    pub listed: Vec<String>,
     pub text: String,
 }
 
 pub fn recall(memories: &[Memory], revision: i64, mirror_dir: &str, request: &Request) -> Recalled {
-    let memories = in_scope(memories, &request.project, &request.remote);
+    recall_at(
+        memories,
+        revision,
+        mirror_dir,
+        request,
+        Utc::now().date_naive(),
+    )
+}
+
+/// The production renderer with an explicit clock for reproducible replay.
+pub fn recall_at(
+    memories: &[Memory],
+    revision: i64,
+    mirror_dir: &str,
+    request: &Request,
+    as_of: NaiveDate,
+) -> Recalled {
+    let memories = in_scope(
+        memories,
+        &request.project,
+        &request.remote,
+        &as_of.to_string(),
+    );
     if request.query.trim().is_empty() {
         start(&memories, revision, mirror_dir, request)
     } else {
@@ -86,14 +110,18 @@ pub fn index_md(memories: &[Memory], revision: i64, mirror_dir: &str) -> String 
 }
 
 /// Neither excluded nor another project's.
-fn in_scope<'a>(memories: &'a [Memory], project: &str, remote: &str) -> Vec<&'a Memory> {
-    let today = Utc::now().date_naive().to_string();
+fn in_scope<'a>(
+    memories: &'a [Memory],
+    project: &str,
+    remote: &str,
+    today: &str,
+) -> Vec<&'a Memory> {
     let project = absolute_path(project).ok();
     let remote = absolute_path(remote).ok().filter(|_| !remote.is_empty());
     memories
         .iter()
         .filter(|m| {
-            !excluded(m, &today)
+            !excluded(m, today)
                 && (m.scope.kind != Kind::Project
                     || applies(m, project.as_deref())
                     || applies(m, remote.as_deref()))
@@ -145,11 +173,13 @@ fn start(memories: &[&Memory], revision: i64, mirror_dir: &str, request: &Reques
             sorted(unpinned().filter(|m| m.scope.kind == kind && !returned.contains(&m.path)))
         })
         .collect();
+    let mut listed_paths = Vec::new();
     if !index.is_empty() {
         text.push_str("## Index\n");
         let lines: Vec<String> = index.iter().map(|m| line(m)).collect();
         let room = START_MAX.saturating_sub(text.chars().count());
         let (listed, collapsed) = listed(&index, &lines, room, mirror_dir);
+        listed_paths.extend(index[..listed].iter().map(|m| m.path.clone()));
         text.extend(lines[..listed].iter().map(String::as_str));
         let rest = &index[listed..];
         if collapsed {
@@ -162,6 +192,7 @@ fn start(memories: &[&Memory], revision: i64, mirror_dir: &str, request: &Reques
         view: "start",
         pinned: pinned.iter().map(|m| m.path.clone()).collect(),
         returned,
+        listed: listed_paths,
         text: text.trim_end().to_owned() + "\n",
     }
 }
@@ -262,6 +293,7 @@ fn task(memories: &[&Memory], revision: i64, query: &str) -> Recalled {
             view: "task",
             pinned: Vec::new(),
             returned: Vec::new(),
+            listed: Vec::new(),
             text: format!("No memory matches \"{query}\".\n"),
         };
     }
@@ -294,6 +326,11 @@ fn task(memories: &[&Memory], revision: i64, query: &str) -> Recalled {
         view: "task",
         pinned: Vec::new(),
         returned,
+        listed: lines
+            .iter()
+            .take(MORE_MATCHES)
+            .map(|m| m.path.clone())
+            .collect(),
         text: text.trim_end().to_owned() + "\n",
     }
 }

@@ -3,6 +3,7 @@ pub mod config;
 mod mirror;
 pub mod model;
 pub mod recall;
+pub mod replay;
 pub mod store;
 
 pub type Result<T> = std::result::Result<T, Error>;

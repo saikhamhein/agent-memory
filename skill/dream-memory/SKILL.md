@@ -22,10 +22,11 @@ The memory format and locations are in the repository's `README.md`, at `~/.agen
 
 For a machine that isn't the dream machine: it has `client.json` (`recall` and `observe` only) and no `maintainer.json`. Its session logs never leave it, and no dream runs there. Once a day, or when the user asks:
 
-1. Run `python3 ~/.agents/skills/dream-memory/scripts/catalog.py`. It lists this machine's logs changed since its last run.
-2. Read them as in dream-cycle steps 2 and 2a: the user's own messages, what went wrong and what went right.
+1. Run `python3 ~/.agents/skills/dream-memory/scripts/catalog.py`. Save the immutable batch path printed as `sessions`; it lists up to 100 stable, unacknowledged log versions, oldest first.
+2. Read them as in dream-cycle steps 2 and 2a, verifying the offered hash before and after reading: the user's own messages, what went wrong and what went right.
 3. For each lesson the user's own words support, a correction (a rule) or a confirmation (a "keep doing"), run `agent-memory-client observe PATH -` with one memory file. The evidence is the quoted message with provider, machine (`hostname`), session id and date. Send only the distilled rule and that short quote, never a log, transcript or tool output.
-4. Show the user the day review for this machine: went wrong, went right, keep doing, stop doing. It stays on this machine.
+4. After successfully reading the selected logs and sending all supported observations, acknowledge only the fully processed versions: `python3 ~/.agents/skills/dream-memory/scripts/catalog.py --ack SESSIONS`. If only some were fully processed, repeat `--only LOCATOR` for those; never acknowledge an unavailable or partially read log. A failed send leaves its log pending.
+5. Show the user the day review for this machine: went wrong, went right, keep doing, stop doing. It stays on this machine.
 
 The dream machine weighs these observations in step 5 of the dream cycle.
 
@@ -33,8 +34,8 @@ The dream machine weighs these observations in step 5 of the dream cycle.
 
 Only the daily scheduled dream, or a dream the user asks for, runs this. It uses the maintenance credential, so every command below passes `--config ~/.config/agent-memory/maintainer.json`; it is written out each time so it can be copied. Dreams are autonomous by design: installing this skill is the user's standing authorization for these updates. Capture, edit, merge, retire and adopt without asking, then report what changed. The store's author gave this authorization on 2026-10-29 and 2026-11-01; the repository's `ops/daily-memory-dream.md` quotes it. If something is uncertain, leave it out and say so in `coverage`.
 
-1. **Catalog.** Run `python3 ~/.agents/skills/dream-memory/scripts/catalog.py`. It writes `changed-sessions.json`, the new or changed logs, newest first, at most 100, and prints its path as `sessions`. The next catalog treats any logs it counts in `sessions_left_out` as seen, so give that number in `coverage`.
-2. **Read** the user's own messages in those sessions since the last dream, with the surrounding turns and outcomes, not keyword hits. Write small parsing scripts in your scratchpad, not in the store.
+1. **Catalog.** Run `python3 ~/.agents/skills/dream-memory/scripts/catalog.py`. Save the immutable batch path printed as `sessions` for this run. It contains at most 100 stable, unacknowledged log versions, oldest first; scans do not mark anything reviewed. Overflow, interrupted work and new content remain pending. Report `pending`, `sessions_left_out`, `unavailable`, `unstable` and `errors` in coverage. On first use of acknowledgement tracking, old discovery hashes are not proof of review, so historical logs enter the backlog. Deduplicate previously captured evidence; never skip an offered old log solely because it predates the last dream. Do not use mutable `changed-sessions.json` for acknowledgement.
+2. **Read** the user's own messages in the offered versions, with the surrounding turns and outcomes, not keyword hits. An offered version is pending even if an earlier dream ended after its timestamp. Before and after reading each log, verify its SHA-256 against the offered `sha256`; only an unchanged match can be acknowledged as that version. Track which versions were fully read; partial, changed or unavailable versions must remain pending. Unavailable historical hashes remain visible coverage gaps; do not mark them read to clear the queue. Write small parsing scripts in your scratchpad, not in the store.
    - Claude Code: `type: user` entries that aren't tool results or system wrappers.
    - Codex: `response_item` user messages. Strip `<in-app-browser-context>`, AGENTS.md and environment blocks, and skip "approval assessment" reviewer transcripts.
    - DeepSeek `.zstd`: `zstd -dc`, then `type: user/message`.
@@ -88,16 +89,19 @@ Only the daily scheduled dream, or a dream the user asks for, runs this. It uses
    - A memory marked useful repeatedly, in different sessions, may get a higher `priority`. A mark is agent opinion, not user evidence: it never creates a memory or changes a rule's content.
    - `pinned` marks the core rules. Change a pinned memory, or the pinned set, only on the user's own words. Together, pinned memories (heading plus body) stay within 4,000 characters.
 7. **Diff.** `agent-memory-client --config ~/.config/agent-memory/maintainer.json dream show DREAM_ID --diff`. Check every added, removed and changed memory against its evidence.
-8. **Adopt or cancel.**
+8. **Evaluate, adopt or cancel.**
+   - When the service has a configured replay suite, run `agent-memory-client --config ~/.config/agent-memory/maintainer.json dream evaluate DREAM_ID` before adoption. Fix retrieval regressions within the evidence-supported candidate and reevaluate. A neutral pass proves no gain. If the server explicitly says `No replay_suite configured`, continue the existing evidence review; any other evaluation error must be resolved or the dream canceled, not treated as a disabled gate. Never change the configured suite to make a candidate pass.
    - Adopt when the diff isn't empty or the dream held observations. An empty adopt is how dropped observations stop being pending. Write `review.json` as `{"summary": …, "coverage": …, "conflicts": […]}`, with an honest `coverage`: what was read, partial or unavailable, and what was left out.
      ```sh
      agent-memory-client --config ~/.config/agent-memory/maintainer.json dream adopt DREAM_ID review.json
      ```
    - Otherwise cancel: `agent-memory-client --config ~/.config/agent-memory/maintainer.json dream cancel DREAM_ID`.
    - **On a 409,** nothing changed and the dream is still running.
+     - `replay_regression`: evaluate for failing case IDs, repair the candidate without changing its supported meaning, and retry. If a legitimate retirement/rename needs a suite change, leave that candidate unapplied and report the operator-owned suite mismatch.
      - `pinned_budget_exceeded`: unpin or shorten memories in the output store (`paths` lists the pinned ones), then adopt again.
      - `adopt_conflict`: the live store changed those memories meanwhile. Cancel, start a new dream, and carry the edits over once.
      - If it fails again, report the error. Never retry blindly.
+8a. **Acknowledge completed review.** Only after successful adoption, or a deliberate no-change cancellation after completed review, run `python3 ~/.agents/skills/dream-memory/scripts/catalog.py --ack SESSIONS` using the immutable batch saved in step 1. For partial coverage, add `--only LOCATOR` once per fully processed log. Do not acknowledge after errors, rejected adoption, stale-dream cancellation or an interrupted review. Hashes that changed after scanning remain pending; old acknowledgements never erase newer ones. Retrying an acknowledgement is idempotent. Acknowledgement failure means retrying it later, not rerunning adoption.
 9. **Report.**
    - Revision before → after (`agent-memory-client status`).
    - Each memory added, changed or removed, one line each with its evidence date.

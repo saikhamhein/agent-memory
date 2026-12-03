@@ -18,10 +18,14 @@ So this run may, without asking:
 
 Never end the run with proposals, suggested changes or questions for the user. If something is uncertain, leave it out of the live store and note it in `coverage`. That is a decision, not a question.
 
+The local catalog state maintained by the skill (immutable batches and explicit review acknowledgements) is also in scope. It contains only paths and hashes, not copied transcripts.
+
 Out of scope, don't touch: git repositories, CLAUDE.md, AGENTS.md, skills, settings, hooks, services, other sessions, hardware, network, and anything outside the memory store. When a lesson is about an instruction file's wording, fix the matching memory instead and report it as done.
 
 ## Last run
-"Since the last dream" means since the `ended_at` of the newest dream that has one, in `agent-memory-client --config ~/.config/agent-memory/maintainer.json dream show` (newest first). A dream still `running` there is handled by the stale-dream rule in the skill's step 4. If there is none yet, every catalogued log is new.
+The immutable catalog batch is the authoritative pending-review list. A scan or a dream end timestamp does not prove its logs were reviewed. Process offered versions even when older than a previous dream; deduplicate lessons already in memory. Retain overflow and partial reads, and acknowledge only fully processed content after successful adoption or a deliberate no-change cancellation. If a dream is already running, follow the skill's stale-dream rule; canceling stale work is not an acknowledgement.
+
+When replay is configured, evaluate the candidate and repair supported retrieval regressions before adoption. Never weaken the operator-owned suite. Unresolved failures leave live memory unchanged and the session versions pending.
 
 ## Report
 Short, past tense, for a phone; no questions, no "proposed" or "suggested" items:
@@ -31,6 +35,6 @@ Short, past tense, for a phone; no questions, no "proposed" or "suggested" items
 - observations kept and dropped;
 - day review across the sessions since the last dream: went wrong, went right, keep doing, stop doing, one line each with its behaviour; after each, `→ memory PATH`, or `→ report only` with the reason (only an item with no user words behind it);
 - pinned characters out of 4,000;
-- coverage gaps;
+- coverage gaps, pending/overflow/unavailable/unstable counts, and acknowledgement result;
 - recall-use numbers, useful marks per memory, and any flag;
 - unused memories and what was done with each.

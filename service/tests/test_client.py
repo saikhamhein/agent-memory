@@ -137,6 +137,9 @@ class ClientTests(unittest.TestCase):
         started = self.json('dream', 'start', '--sessions', sessions)
         self.assertEqual((started['status'], len(started['observations']), len(started['sessions'])), ('running', 1, 1))
         output = started['output_store_id']
+        # Exercise the real route: no configured gate is an explicit error, never a cancel.
+        self.assertIn('No replay_suite configured', self.run_client('dream', 'evaluate', started['id'], ok=False).stderr)
+        self.assertEqual(self.json('dream', 'show', started['id'])['status'], 'running')
         # X10: one running dream; the 409 names it so a stale run can be found and cancelled.
         clash = self.run_client('dream', 'start', ok=False)
         self.assertIn('dream_running', clash.stderr)

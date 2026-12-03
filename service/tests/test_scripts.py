@@ -1,5 +1,6 @@
 """catalog.py and the dream docs (design §4.3 C, triage X1, X3, X23-X28)."""
 import json
+import importlib.util
 import os
 from pathlib import Path
 import re
@@ -7,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from service.tests.harness import REPO, SERVICE
 
@@ -27,26 +29,113 @@ class CatalogTests(unittest.TestCase):
                              text=True, timeout=30, env=env | options)
         return json.loads(ran.stdout)
 
-    def test_writes_no_timestamped_copy(self):
+    def test_repeated_scans_reuse_immutable_batch_without_acknowledging(self):
         with tempfile.TemporaryDirectory() as tmp:
             home, root = self.home_with_log(tmp), Path(tmp) / 'root'
-            for _ in range(2):
-                self.catalog('--home', str(home), '--root', str(root))
-            self.assertEqual(sorted(p.name for p in (root / 'sources').iterdir()),
-                             ['changed-sessions.json', 'latest-catalog.json'])
+            first = self.catalog('--home', str(home), '--root', str(root))
+            second = self.catalog('--home', str(home), '--root', str(root))
+            self.assertEqual(first['sessions'], second['sessions'])
+            self.assertEqual((first['pending'], second['pending'], second['changed']), (1, 1, 0))
+            self.assertEqual(len(list((root / 'sources/batches').iterdir())), 1)
 
     def test_writes_outside_the_checkout_by_default(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = self.home_with_log(tmp)
-            sessions = home / '.local/state/agent-memory/sources/changed-sessions.json'
-            self.assertEqual(self.catalog('--home', str(home))['sessions'], str(sessions))
+            sessions = Path(self.catalog('--home', str(home))['sessions'])
+            self.assertEqual(sessions.parent, home / '.local/state/agent-memory/sources/batches')
             self.assertTrue(sessions.is_file())
 
     def test_honours_xdg_state_home(self):
         with tempfile.TemporaryDirectory() as tmp:
             home, state = self.home_with_log(tmp), Path(tmp) / 'state'
-            sessions = state / 'agent-memory/sources/changed-sessions.json'
-            self.assertEqual(self.catalog('--home', str(home), XDG_STATE_HOME=str(state))['sessions'], str(sessions))
+            sessions = Path(self.catalog('--home', str(home), XDG_STATE_HOME=str(state))['sessions'])
+            self.assertEqual(sessions.parent, state / 'agent-memory/sources/batches')
+
+    def test_overflow_survives_scans_and_only_acknowledged_content_leaves_queue(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, root = self.home_with_log(tmp), Path(tmp) / 'root'
+            for n in range(100):
+                (home / f'.claude/projects/p/extra-{n}.jsonl').write_text('{}\n')
+            args = ('--home', str(home), '--root', str(root))
+            first = self.catalog(*args)
+            self.assertEqual((first['selected'], first['sessions_left_out']), (100, 1))
+            self.assertEqual(self.catalog(*args)['pending'], 101)
+            ack = self.catalog(*args, '--ack', first['sessions'])
+            self.assertEqual(ack['new_acknowledgements'], 100)
+            self.assertEqual(self.catalog(*args)['selected'], 1)
+            self.assertEqual(self.catalog(*args, '--ack', first['sessions'])['new_acknowledgements'], 0)
+            self.assertEqual(self.catalog(*args)['pending'], 1)
+
+    def test_late_ack_preserves_new_content_and_other_reviewers_acknowledgements(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, root = self.home_with_log(tmp), Path(tmp) / 'root'
+            args = ('--home', str(home), '--root', str(root))
+            old = self.catalog(*args)
+            (home / '.claude/projects/p/a.jsonl').write_text('{"new":true}\n')
+            new = self.catalog(*args)
+            self.catalog(*args, '--ack', old['sessions'])
+            self.assertEqual(self.catalog(*args)['pending'], 1)
+            self.catalog(*args, '--ack', new['sessions'])
+            self.catalog(*args, '--ack', old['sessions'])
+            self.assertEqual(self.catalog(*args)['pending'], 0)
+
+    def test_partial_ack_and_unoffered_or_modified_manifests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, root = self.home_with_log(tmp), Path(tmp) / 'root'
+            (home / '.claude/projects/p/b.jsonl').write_text('{}\n')
+            args = ('--home', str(home), '--root', str(root))
+            first = self.catalog(*args)
+            rows = json.loads(Path(first['sessions']).read_text())
+            self.catalog(*args, '--ack', first['sessions'], '--only', rows[0]['locator'])
+            self.assertEqual(self.catalog(*args)['pending'], 1)
+            for path in [root / 'sources/changed-sessions.json', Path(first['sessions'])]:
+                path.write_text('[]\n')
+                run = subprocess.run([sys.executable, str(self.CATALOG), *args, '--ack', str(path)], capture_output=True)
+                self.assertNotEqual(run.returncode, 0)
+            self.assertEqual(len(json.loads((root / 'sources/review-state.json').read_text())['acknowledged']), 1)
+
+    def test_legacy_discovery_does_not_fabricate_review_and_corruption_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, root = self.home_with_log(tmp), Path(tmp) / 'root'
+            args = ('--home', str(home), '--root', str(root))
+            self.catalog(*args)  # latest-catalog alone is what the legacy scanner left.
+            self.assertEqual(self.catalog(*args)['pending'], 1)
+            (root / 'sources/review-state.json').write_text('{broken')
+            result = subprocess.run([sys.executable, str(self.CATALOG), *args], capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual((root / 'sources/review-state.json').read_text(), '{broken')
+
+    def test_unavailable_and_replaced_versions_stay_in_coverage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, root = self.home_with_log(tmp), Path(tmp) / 'root'
+            args = ('--home', str(home), '--root', str(root))
+            log = home / '.claude/projects/p/a.jsonl'
+            self.catalog(*args)
+            log.write_text('{"replacement":true}\n')
+            newer = self.catalog(*args)
+            self.assertEqual((newer['pending'], newer['unavailable'], newer['selected']), (2, 1, 1))
+            log.unlink()
+            for _ in range(2):
+                result = self.catalog(*args)
+                self.assertEqual((result['pending'], result['unavailable'], result['selected']), (2, 2, 0))
+            log.write_text('{"replacement":true}\n')
+            result = self.catalog(*args)
+            self.assertEqual((result['pending'], result['unavailable'], result['selected']), (2, 1, 1))
+
+    def test_unstable_log_is_deferred(self):
+        spec = importlib.util.spec_from_file_location('catalog_test', self.CATALOG)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as tmp:
+            home, out = self.home_with_log(tmp), Path(tmp) / 'sources'
+            out.mkdir()
+            real = module.fingerprint
+            def unstable(*args):
+                return dict(real(*args), stable_during_scan=False)
+            with patch.object(module, 'fingerprint', unstable):
+                result = module.catalog(home, out)
+            self.assertEqual((result['unstable'], result['pending'], result['selected']), (1, 0, 0))
+            self.assertEqual(module.catalog(home, out)['selected'], 1)
 
 
 class DocsTests(unittest.TestCase):

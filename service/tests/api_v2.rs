@@ -83,6 +83,7 @@ fn config(db: &Path) -> Config {
     Config {
         listen: "127.0.0.1:0".parse().unwrap(),
         database: db.into(),
+        replay_suite: None,
         tokens: TOKENS
             .iter()
             .map(|(name, caps)| Token {
@@ -171,6 +172,116 @@ impl Fx {
 
 fn review() -> Value {
     json!({"summary": "Test adoption", "coverage": "Fixtures only", "conflicts": []})
+}
+
+fn replay_fx() -> (Fx, PathBuf) {
+    let mut fx = Fx::new();
+    let path = fx.tmp.path().join("replay.json");
+    std::fs::write(
+        &path,
+        json!({"version":1,"cases":[{
+            "id":"retain-alpha","request":{"query":"alpha"},
+            "expected_full":["/global/alpha.md"],"max_chars":9500
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let mut cfg = config(&fx.db);
+    cfg.replay_suite = Some(path.clone());
+    cfg.validate().unwrap();
+    fx.app = api::router(cfg, fx.oracle());
+    (fx, path)
+}
+
+#[tokio::test]
+async fn configured_replay_is_enforced_and_preview_requires_review() {
+    let (fx, _) = replay_fx();
+    assert_eq!(fx.status().await["replay_enabled"], true);
+    let m = fx
+        .create(
+            "live",
+            "/global/alpha.md",
+            &content("Alpha", "Keep this rule."),
+        )
+        .await;
+    let d = fx.dream().await;
+    let did = d["id"].as_str().unwrap();
+    let out = d["output_store_id"].as_str().unwrap();
+    fx.update(
+        out,
+        m["id"].as_str().unwrap(),
+        &content("Copper", "The cue is lost."),
+    )
+    .await;
+    let preview_path = format!("/v1/dreams/{did}/evaluate");
+    for token in ["reader", "observer", "maintainer"] {
+        assert_eq!(
+            fx.call("GET", &preview_path, token, Value::Null).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    let (code, preview) = fx
+        .call("GET", &preview_path, "reviewonly", Value::Null)
+        .await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(preview["passed"], false);
+    let status = fx.status().await;
+    let rejected = fx.adopt("admin", did).await;
+    assert_conflict(&rejected, "replay_regression", Some(&["retain-alpha"]));
+    assert_eq!(fx.status().await, status);
+    fx.update(
+        out,
+        m["id"].as_str().unwrap(),
+        &content("Alpha", "Restored cue."),
+    )
+    .await;
+    let (code, adopted) = fx.adopt("admin", did).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(adopted["adoption"]["replay"]["passed"], true);
+}
+
+#[tokio::test]
+async fn configured_suite_missing_malformed_or_empty_never_disables_gate() {
+    for replacement in [None, Some("not json"), Some("{\"version\":1,\"cases\":[]}")] {
+        let (fx, path) = replay_fx();
+        let d = fx.dream().await;
+        match replacement {
+            Some(text) => std::fs::write(&path, text).unwrap(),
+            None => std::fs::remove_file(&path).unwrap(),
+        }
+        let before = fx.status().await;
+        assert_ne!(
+            fx.adopt("admin", d["id"].as_str().unwrap()).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(fx.status().await, before);
+    }
+    let (fx, path) = replay_fx();
+    let mut cfg = config(&fx.db);
+    cfg.replay_suite = Some(path.clone());
+    std::fs::remove_file(path).unwrap();
+    assert!(cfg.validate().is_err(), "startup also fails closed");
+}
+
+#[tokio::test]
+async fn absent_replay_config_keeps_existing_adoption_contract() {
+    let fx = Fx::new();
+    let d = fx.dream().await;
+    let id = d["id"].as_str().unwrap();
+    assert_eq!(
+        fx.call(
+            "GET",
+            &format!("/v1/dreams/{id}/evaluate"),
+            "admin",
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (code, adopted) = fx.adopt("admin", id).await;
+    assert_eq!(code, StatusCode::OK);
+    assert!(adopted["adoption"].get("replay").is_none());
 }
 
 async fn call(
@@ -656,6 +767,7 @@ async fn status_shape_and_counters() {
     assert_eq!(s["observations_pending"], 0);
     assert_eq!(s["dreams_running"], 0);
     assert_eq!(s["mirror_stale"], false);
+    assert_eq!(s["replay_enabled"], false);
     let mirror_dir = s["mirror_dir"].as_str().unwrap();
     assert!(
         mirror_dir.starts_with(fx.mnt.to_str().unwrap()),
@@ -679,7 +791,8 @@ async fn status_shape_and_counters() {
                 "dreams_running",
                 "mirror_dir",
                 "mirror_stale",
-                "recall_log"
+                "recall_log",
+                "replay_enabled"
             ]
             .map(String::from)
         )

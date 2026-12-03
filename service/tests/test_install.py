@@ -21,6 +21,48 @@ installer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(installer)
 
 
+class ReplayConfigTests(unittest.TestCase):
+    def test_only_existing_scheduled_prompt_is_synchronized(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checkout, home = root / 'checkout', root / 'home'
+            (checkout / 'ops').mkdir(parents=True)
+            source = checkout / 'ops/daily-memory-dream.md'
+            source.write_text('Updated prompt\n')
+            installer.sync_scheduled_prompt(checkout, home)
+            target = home / '.claude/scheduled-tasks/daily-memory-dream/SKILL.md'
+            self.assertFalse(target.exists(), 'must not create a schedule')
+            target.parent.mkdir(parents=True)
+            target.write_text('Old prompt\n')
+            unrelated = target.parent / 'schedule.json'
+            unrelated.write_text('unchanged timing')
+            installer.sync_scheduled_prompt(checkout, home)
+            self.assertEqual(target.read_bytes(), source.read_bytes())
+            self.assertEqual(unrelated.read_text(), 'unchanged timing')
+
+    def test_replay_gate_survives_installer_and_machine_token_rewrites(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            suite = str(Path(tmp) / 'replay.json')
+            secret = 'fixture-session'
+            tokens = [{'name': 'agent-session', 'sha256': installer.digest(secret),
+                       'capabilities': ['recall', 'observe']}]
+            text = installer.render_server('127.0.0.1:0', str(Path(tmp) / 'memory.sqlite3'), tokens, suite)
+            reconciled, _ = installer.reconcile_tokens(text, installer.credentials('http://127.0.0.1:0', secret))
+            self.assertEqual(tomllib.loads(reconciled)['replay_suite'], suite)
+            spec = importlib.util.spec_from_file_location('machine_replay_test', SERVICE / 'machine.py')
+            machine = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(machine)
+            server = Path(tmp) / 'server.toml'
+            server.write_text(reconciled)
+            cfg = machine.load(server)
+            self.assertEqual(tomllib.loads(machine.render(cfg, cfg['tokens']))['replay_suite'], suite)
+
+    def test_replay_path_is_not_silently_coerced(self):
+        for path in (False, [], 'relative.json'):
+            with self.assertRaises(ValueError):
+                installer.render_server('127.0.0.1:0', '/tmp/unused.sqlite3', [], path)
+
+
 # --- v2 migration guards (design §3.6, §4.3 "M" tests 8-10) -------------------------------------------------------
 # The installer and update-local.sh run for real, but only inside a throwaway layout: a copy of service/, a fake HOME,
 # and fake systemctl/systemd-analyze/git/cargo first on PATH. They never touch ~/.config, ~/.local/bin, the systemd

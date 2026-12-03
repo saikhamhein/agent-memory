@@ -3,7 +3,7 @@ use crate::{
     config::{Capability, Config},
     mirror,
     model::{self, absolute_path},
-    recall,
+    recall, replay,
     store::Store,
 };
 use axum::{
@@ -171,6 +171,7 @@ pub fn router(config: Config, store: Store) -> Router {
         .route("/v1/observations/{id}/redact", post(redact_observation))
         .route("/v1/dreams", post(dream_start).get(dreams))
         .route("/v1/dreams/{id}", get(dream))
+        .route("/v1/dreams/{id}/evaluate", get(dream_evaluate))
         .route("/v1/dreams/{id}/adopt", post(dream_adopt))
         .route("/v1/dreams/{id}/cancel", post(dream_cancel))
         .route(&format!("{STORE}/memories"), get(list).post(create))
@@ -269,9 +270,11 @@ async fn authenticate(app: &App, mut request: Request) -> std::result::Result<Re
 
 async fn status(State(app): State<App>) -> Reply {
     let log = app.config.recall_log().display().to_string();
+    let replay_enabled = app.config.replay_suite.is_some();
     app.json(move |s| {
         let mut status = s.status()?;
         status["recall_log"] = json!(log);
+        status["replay_enabled"] = json!(replay_enabled);
         Ok(status)
     })
     .await
@@ -470,7 +473,21 @@ async fn dream_adopt(
     body: Bytes,
 ) -> Reply {
     let review: Value = parse(&body)?;
-    app.json(move |s| s.dream_adopt(&id, &review, &client.actor()))
+    let suite_path = app.config.replay_suite.clone();
+    app.json(move |s| {
+        // Reload on every adoption. A missing/broken configured suite never disables the gate.
+        let suite = suite_path.as_deref().map(replay::Suite::load).transpose()?;
+        s.dream_adopt_checked(&id, &review, &client.actor(), suite.as_ref())
+    })
+    .await
+}
+async fn dream_evaluate(State(app): State<App>, Path(id): Path<String>) -> Reply {
+    let path = app
+        .config
+        .replay_suite
+        .clone()
+        .ok_or_else(|| Error::Invalid("No replay_suite configured".into()))?;
+    app.json(move |s| s.dream_evaluate(&id, &replay::Suite::load(&path)?))
         .await
 }
 async fn dream_cancel(
