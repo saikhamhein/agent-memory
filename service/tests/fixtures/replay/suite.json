@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "repair-original-cue",
+      "request": {
+        "query": "replay"
+      },
+      "expected_full": [
+        "/global/review-evidence.md"
+      ],
+      "max_chars": 9500
+    },
+    {
+      "id": "retain-existing-cue",
+      "request": {
+        "query": "evidence"
+      },
+      "expected_full": [
+        "/global/cite-evidence.md"
+      ],
+      "max_chars": 9500
+    },
+    {
+      "id": "pinned-start",
+      "request": {
+        "project": "/work"
+      },
+      "expected_full": [
+        "/global/core-boundary.md"
+      ],
+      "forbidden_visible": [
+        "/projects/elsewhere/private-rule.md",
+        "/global/temporary-rule.md",
+        "/global/tentative-rule.md"
+      ],
+      "max_chars": 9500
+    },
+    {
+      "id": "no-cross-project",
+      "request": {
+        "query": "private",
+        "project": "/work"
+      },
+      "forbidden_visible": [
+        "/projects/elsewhere/private-rule.md"
+      ],
+      "expect_empty": true,
+      "max_chars": 9500
+    },
+    {
+      "id": "unrelated-query",
+      "request": {
+        "query": "zebrafish"
+      },
+      "expect_empty": true,
+      "max_chars": 9500
+    },
+    {
+      "id": "exclude-expired",
+      "request": {
+        "query": "temporary freeze"
+      },
+      "forbidden_visible": [
+        "/global/temporary-rule.md"
+      ],
+      "expect_empty": true,
+      "max_chars": 9500
+    }
+  ]
+}

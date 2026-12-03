@@ -1,7 +1,7 @@
 use crate::{
     Error, Result, mirror,
     model::{self, Memory, PINNED_BUDGET, block_len, decode, encode, hash, invalid, now, string},
-    recall,
+    recall, replay,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Map, Value, json};
@@ -357,6 +357,61 @@ struct Dream {
     ended_at: Option<String>,
 }
 
+struct DreamPlan {
+    live: HashMap<String, Row>,
+    added: Vec<Row>,
+    removed: Vec<String>,
+    changed: Vec<Row>,
+}
+
+impl DreamPlan {
+    fn evaluate(&self, suite: &replay::Suite, revision: i64) -> Result<Value> {
+        suite.validate()?;
+        // Build the prospective merge from references. Check its work bound before
+        // copying content into evaluator inputs; disabled gates never make this copy.
+        let mut candidate: HashMap<&str, &Row> = self
+            .live
+            .iter()
+            .map(|(id, row)| (id.as_str(), row))
+            .collect();
+        for id in &self.removed {
+            candidate.remove(id.as_str());
+        }
+        for row in self.added.iter().chain(&self.changed) {
+            candidate.insert(row.0.as_str(), row);
+        }
+        let bytes = self
+            .live
+            .values()
+            .chain(candidate.values().copied())
+            .try_fold(0usize, |n, r| {
+                n.checked_add(r.1.len())?.checked_add(r.2.len())
+            })
+            .ok_or_else(|| invalid("Replay work limit exceeded"))?;
+        if bytes.saturating_mul(suite.cases.len()) > replay::MAX_REPLAY_WORK {
+            return Err(invalid(
+                "Replay work limit exceeded; reduce the suite or corpus",
+            ));
+        }
+        let entries = |rows: Vec<&Row>| {
+            rows.into_iter()
+                .map(|r| replay::Entry {
+                    path: r.1.clone(),
+                    content: r.2.clone(),
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut result = replay::compare(
+            suite,
+            &entries(self.live.values().collect()),
+            &entries(candidate.into_values().collect()),
+            chrono::Utc::now().date_naive(),
+        )?;
+        result["baseline_revision"] = json!(revision);
+        Ok(result)
+    }
+}
+
 impl Dream {
     fn load(db: &Connection, id: &str) -> Result<Self> {
         db.query_row(
@@ -429,6 +484,69 @@ impl Dream {
             .cloned()
             .collect();
         Ok((added, removed, changed))
+    }
+
+    /// Validate the same three-way merge used by preview and adoption, without writes.
+    fn plan(&self, db: &Connection, live_store: &str) -> Result<DreamPlan> {
+        if self.status != "running" {
+            return Err(invalid("Only a running dream can be evaluated or adopted"));
+        }
+        let (added, removed, changed) = self.changes(db)?;
+        let base = &self.base;
+        let live: HashMap<String, Row> = rows(db, live_store)?
+            .into_iter()
+            .map(|r| (r.0.clone(), r))
+            .collect();
+
+        // Each changed or removed memory must still be as the dream found it.
+        let mut stale = Vec::new();
+        for id in changed.iter().map(|r| &r.0).chain(&removed) {
+            let b = &base[id.as_str()];
+            if !live
+                .get(id)
+                .is_some_and(|r| b["path"] == r.1.as_str() && b["content_sha256"] == r.3.as_str())
+            {
+                stale.push(b["path"].as_str().unwrap_or_default().to_owned());
+            }
+        }
+        // Every path and slug the dream adds or moves to must be free in the result.
+        let mut result: BTreeMap<&str, &str> = live
+            .values()
+            .map(|r| (r.0.as_str(), r.1.as_str()))
+            .collect();
+        for id in &removed {
+            result.remove(id.as_str());
+        }
+        let mine: HashSet<&str> = added.iter().chain(&changed).map(|r| r.0.as_str()).collect();
+        for r in added.iter().chain(&changed) {
+            result.insert(&r.0, &r.1);
+        }
+        let mut owners: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (id, path) in &result {
+            owners.entry(slug(path)).or_default().push(id);
+        }
+        for ids in owners.values().filter(|ids| ids.len() > 1) {
+            stale.extend(
+                ids.iter()
+                    .filter(|id| mine.contains(*id))
+                    .map(|id| result[id].to_owned()),
+            );
+        }
+        if !stale.is_empty() {
+            stale.sort();
+            stale.dedup();
+            return Err(Error::conflict(
+                "adopt_conflict",
+                "The live store changed these memories since the dream started; cancel, start a new dream and carry the edits over",
+                stale,
+            ));
+        }
+        Ok(DreamPlan {
+            live,
+            added,
+            removed,
+            changed,
+        })
     }
 
     /// The base content of `memory_id`: the copy this dream made at start.
@@ -984,7 +1102,27 @@ impl Store {
     }
 
     /// Applies the dream's changes to the live store, per memory, or changes nothing.
-    pub fn dream_adopt(&mut self, id: &str, review: &Value, _actor: &str) -> Result<Value> {
+    pub fn dream_adopt(&mut self, id: &str, review: &Value, actor: &str) -> Result<Value> {
+        self.dream_adopt_checked(id, review, actor, None)
+    }
+
+    /// Preview exact merged live state in a read transaction; no stored state changes.
+    pub fn dream_evaluate(&mut self, id: &str, suite: &replay::Suite) -> Result<Value> {
+        let tx = self.db.transaction()?;
+        let dream = Dream::load(&tx, id)?;
+        dream
+            .plan(&tx, &self.live)?
+            .evaluate(suite, revision(&tx, &self.live)?)
+    }
+
+    /// A configured replay gate runs inside the adoption transaction, before any writes.
+    pub fn dream_adopt_checked(
+        &mut self,
+        id: &str,
+        review: &Value,
+        _actor: &str,
+        suite: Option<&replay::Suite>,
+    ) -> Result<Value> {
         let fields = review
             .as_object()
             .ok_or_else(|| invalid("The review must be an object"))?;
@@ -1015,56 +1153,37 @@ impl Store {
                 dream.status
             )));
         }
-        let (added, removed, changed) = dream.changes(&tx)?;
-        let base = &dream.base;
-        let live: HashMap<String, Row> = rows(&tx, &self.live)?
-            .into_iter()
-            .map(|r| (r.0.clone(), r))
-            .collect();
-
-        // Each changed or removed memory must still be as the dream found it.
-        let mut stale = Vec::new();
-        for id in changed.iter().map(|r| &r.0).chain(&removed) {
-            let b = &base[id.as_str()];
-            if !live
-                .get(id)
-                .is_some_and(|r| b["path"] == r.1.as_str() && b["content_sha256"] == r.3.as_str())
-            {
-                stale.push(b["path"].as_str().unwrap_or_default().to_owned());
+        let plan = dream.plan(&tx, &self.live)?;
+        let evaluation = suite
+            .map(|suite| plan.evaluate(suite, revision(&tx, &self.live)?))
+            .transpose()?;
+        if let Some(report) = &evaluation {
+            if report["passed"] != true {
+                let cases = report["cases"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|c| {
+                        !c["regressions"].as_array().unwrap().is_empty()
+                            || !c["guardrail_failures"].as_array().unwrap().is_empty()
+                    })
+                    .map(|c| c["id"].as_str().unwrap().to_owned())
+                    .collect();
+                return Err(Error::conflict(
+                    "replay_regression",
+                    "Dream failed retrieval replay; evaluate it for per-case failures, repair the candidate and retry",
+                    cases,
+                ));
             }
         }
-        // Every path and slug the dream adds or moves to must be free in the result.
-        let mut result: BTreeMap<&str, &str> = live
-            .values()
-            .map(|r| (r.0.as_str(), r.1.as_str()))
-            .collect();
-        for id in &removed {
-            result.remove(id.as_str());
-        }
-        let mine: HashSet<&str> = added.iter().chain(&changed).map(|r| r.0.as_str()).collect();
-        for r in added.iter().chain(&changed) {
-            result.insert(&r.0, &r.1);
-        }
-        let mut owners: HashMap<&str, Vec<&str>> = HashMap::new();
-        for (id, path) in &result {
-            owners.entry(slug(path)).or_default().push(id);
-        }
-        for ids in owners.values().filter(|ids| ids.len() > 1) {
-            stale.extend(
-                ids.iter()
-                    .filter(|id| mine.contains(*id))
-                    .map(|id| result[id].to_owned()),
-            );
-        }
-        if !stale.is_empty() {
-            stale.sort();
-            stale.dedup();
-            return Err(Error::conflict(
-                "adopt_conflict",
-                "The live store changed these memories since the dream started; cancel, start a new dream and carry the edits over",
-                stale,
-            ));
-        }
+        let DreamPlan {
+            live,
+            added,
+            removed,
+            changed,
+            ..
+        } = plan;
+        let base = &dream.base;
         let actor = dream.actor();
         for id in &removed {
             delete_memory(&tx, &self.live, id, &live[id].1, &actor)?;
@@ -1084,7 +1203,7 @@ impl Store {
         }
         check_pinned(&tx, &self.live)?;
         let paths = |rows: &[Row]| rows.iter().map(|r| r.1.clone()).collect::<Vec<_>>();
-        let adoption = json!({
+        let mut adoption = json!({
             "summary": summary,
             "coverage": coverage,
             "conflicts": conflicts,
@@ -1092,6 +1211,9 @@ impl Store {
             "changed": paths(&changed),
             "removed": removed.iter().map(|id| &base[id.as_str()]["path"]).collect::<Vec<_>>(),
         });
+        if let Some(evaluation) = evaluation {
+            adoption["replay"] = evaluation;
+        }
         let at = now();
         tx.execute(
             "UPDATE dream_jobs SET status='completed',adoption=?2,ended_at=?3 WHERE id=?1",

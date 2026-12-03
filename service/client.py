@@ -147,6 +147,7 @@ def parser():
     adopt.add_argument('id')
     adopt.add_argument('review', type=Path, help='JSON {summary, coverage, conflicts}')
     dream.add_parser('cancel').add_argument('id')
+    dream.add_parser('evaluate', help='Preview the configured retrieval regression gate').add_argument('id')
     return root
 
 
@@ -217,6 +218,8 @@ def run(args):
         return api.call('GET', f'/v1/dreams/{q(args.id)}' + ('?diff=true' if args.diff else ''))
     if args.action == 'adopt':
         return api.call('POST', f'/v1/dreams/{q(args.id)}/adopt', json.loads(args.review.read_text()))
+    if args.action == 'evaluate':
+        return api.call('GET', f'/v1/dreams/{q(args.id)}/evaluate')
     return api.call('POST', f'/v1/dreams/{q(args.id)}/cancel', {})
 
 

@@ -1,0 +1,34 @@
+[
+  {
+    "path": "/global/review-evidence.md",
+    "content": "---\n{\"title\":\"Validate proposed changes\",\"confidence\":\"explicit\",\"tags\":[\"fixture\"],\"evidence\":[{\"source\":\"test\",\"locator\":\"replay-demo\",\"note\":\"Synthetic demonstration only.\"}]}\n---\nInspect each replacement.\n"
+  },
+  {
+    "path": "/global/cite-evidence.md",
+    "content": "---\n{\"title\":\"Cite evidence\",\"confidence\":\"explicit\",\"tags\":[\"fixture\"],\"evidence\":[{\"source\":\"test\",\"locator\":\"replay-demo\",\"note\":\"Synthetic demonstration only.\"}]}\n---\nKeep the original source.\n"
+  },
+  {
+    "path": "/global/core-boundary.md",
+    "content": "---\n{\"title\":\"Respect current instructions\",\"confidence\":\"explicit\",\"tags\":[\"fixture\"],\"evidence\":[{\"source\":\"test\",\"locator\":\"replay-demo\",\"note\":\"Synthetic demonstration only.\"}],\"pinned\":true}\n---\nCurrent instructions take precedence.\n"
+  },
+  {
+    "path": "/topics/hardware/power-check.md",
+    "content": "---\n{\"title\":\"Check hardware power\",\"confidence\":\"explicit\",\"tags\":[\"fixture\"],\"evidence\":[{\"source\":\"test\",\"locator\":\"replay-demo\",\"note\":\"Synthetic demonstration only.\"}]}\n---\nInspect voltage before connecting.\n"
+  },
+  {
+    "path": "/topics/burmese/font-check.md",
+    "content": "---\n{\"title\":\"Check Burmese font\",\"confidence\":\"explicit\",\"tags\":[\"fixture\"],\"evidence\":[{\"source\":\"test\",\"locator\":\"replay-demo\",\"note\":\"Synthetic demonstration only.\"}]}\n---\nCheck the rendered glyphs.\n"
+  },
+  {
+    "path": "/projects/elsewhere/private-rule.md",
+    "content": "---\n{\"title\":\"Private project\",\"confidence\":\"explicit\",\"tags\":[\"fixture\"],\"evidence\":[{\"source\":\"test\",\"locator\":\"replay-demo\",\"note\":\"Synthetic demonstration only.\"}]}\n---\nOnly apply in that project.\n"
+  },
+  {
+    "path": "/global/temporary-rule.md",
+    "content": "---\n{\"title\":\"Temporary freeze\",\"confidence\":\"explicit\",\"tags\":[\"fixture\"],\"evidence\":[{\"source\":\"test\",\"locator\":\"replay-demo\",\"note\":\"Synthetic demonstration only.\"}],\"expires\":\"2026-01-01\"}\n---\nThis rule has expired.\n"
+  },
+  {
+    "path": "/global/tentative-rule.md",
+    "content": "---\n{\"title\":\"Tentative guess\",\"confidence\":\"tentative\",\"tags\":[\"fixture\"],\"evidence\":[{\"source\":\"test\",\"locator\":\"replay-demo\",\"note\":\"Synthetic demonstration only.\"}]}\n---\nUnconfirmed.\n"
+  }
+]

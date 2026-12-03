@@ -51,6 +51,7 @@ The client uses `client.json` by default, which allows `status`, `recall`, `ls`,
 | `write PATH FILE [--expected SHA] [--to NEW] [--store S]` | Creates; with `--expected`, updates or renames |
 | `rm PATH [--expected SHA] [--store S]`, `redact ID` | Deletes a memory; erases an old version's content (`memver_…`) or an observation's body |
 | `dream start [--sessions FILE]`, `dream show [ID] [--diff]`, `dream adopt ID REVIEW.json`, `dream cancel ID` | The dream cycle |
+| `dream evaluate ID` | Preview the configured retrieval regression gate; needs review capability |
 
 `--store` is `live` or a dream's output store id. Old `--limit`, `--budget` and `--json` flags on `recall` are accepted and ignored. Errors print `Error: …` and exit 1. The client never falls back to another store.
 
@@ -60,7 +61,7 @@ Every `/v1` route needs `Authorization: Bearer TOKEN`. `/healthz` is unauthentic
 
 | Route | Capability | Body → result |
 | --- | --- | --- |
-| `GET /v1/status` | recall | `{store_id, revision, memories, pinned_chars, observations_pending, dreams_running, mirror_dir, mirror_stale, recall_log}` |
+| `GET /v1/status` | recall | `{store_id, revision, memories, pinned_chars, observations_pending, dreams_running, mirror_dir, mirror_stale, recall_log, replay_enabled}` |
 | `POST /v1/recall` | recall | `{project?, role?, topics?, query?, client?}` → `{revision, view, pinned, returned, text}` |
 | `GET /v1/memory_stores/{store}/memories?path_prefix=` | read | `{data: [{id, path, title, content_sha256, memory_version_id, updated_at}]}` |
 | `GET /v1/memory_stores/{store}/memories/{id}` | read | the same, plus `content` |
@@ -75,6 +76,7 @@ Every `/v1` route needs `Authorization: Bearer TOKEN`. `/healthz` is unauthentic
 | `POST /v1/observations/{id}/redact` | promote | erases an observation's body everywhere it is stored |
 | `POST /v1/dreams`, `GET /v1/dreams`, `GET /v1/dreams/{id}?diff=true` | review | `{sessions: [{source, locator, sha256?}]}` → dream; `{data: [dream]}`; dream (plus `diff` while running) |
 | `POST /v1/dreams/{id}/adopt` | promote | `{summary, coverage, conflicts}` → dream |
+| `GET /v1/dreams/{id}/evaluate` | review | Baseline versus exact prospective merged live state; no writes |
 | `POST /v1/dreams/{id}/cancel` | review | dream |
 
 "read" means `recall` for the live store and `review` for any other store; "write" means `promote` for the live store and `review` for any other store.
@@ -85,6 +87,59 @@ Errors:
 - 404: an unknown object or route.
 - 409 `{error, type, paths?}`: `precondition_failed`, `path_exists`, `slug_exists`, `store_archived`, `dream_running` (`paths` names the running dream), `pinned_budget_exceeded`, `adopt_conflict`.
 - 413: a body over 4 MiB.
+
+## Measured consolidation
+
+An optional retrieval regression gate tests dreams before adoption. It uses the production renderer on the current live store and the exact prospective merge, inside the adoption transaction. A passing preview cannot approve a later changed candidate. Failed checks return 409 `replay_regression` with failing case IDs in `paths`; the live store, revision and pending observations remain unchanged, and the dream stays running for repair.
+
+The status response exposes `replay_enabled` so deployment can be verified without starting a dream. Enable a prepared suite with `python3 service/install-user.py --replay-suite /absolute/path/to/replay-suite.json`; the normal installer preserves it on future updates. The operator configures a JSON suite through the optional top-level `replay_suite` absolute file path in `server.toml`. Keep the actual machine path in local configuration. The service validates it at startup and reloads it for each preview/adoption. A missing, malformed, empty or oversized configured suite fails closed. The installer and machine-token manager preserve this setting. No setting means existing adoption behavior, with no gate. Direct live writes by a promote-capable token are outside this dream gate.
+
+Example suite (synthetic paths):
+
+```json
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "review-before-adoption",
+      "request": {"project": "/work/example", "query": "review evidence"},
+      "expected_full": ["/global/review-evidence.md"],
+      "forbidden_visible": ["/projects/elsewhere/private-rule.md"],
+      "max_chars": 9500
+    },
+    {
+      "id": "unrelated-query",
+      "request": {"query": "zebrafish"},
+      "expect_empty": true,
+      "max_chars": 9500
+    }
+  ]
+}
+```
+
+Requests accept `project`, `remote`, `role`, `topics` and `query`; omitted values are empty. An empty query tests the start view. `expected_full` requires a body, not an index mention. `forbidden_full` checks bodies; `forbidden_visible` checks both bodies and actual index lines. It does not scan arbitrary text for embedded path strings. `expect_empty` explicitly requires neither body nor index matches and is only valid for task queries. An empty expected list alone does not mean abstention.
+
+Each required-memory assertion is compared independently. An existing miss can remain, but losing another required memory rejects adoption even if a different miss was fixed. Forbidden exposure, `expect_empty` and `max_chars` are absolute guardrails: they must pass even when the baseline already fails. Neutral changes are allowed; a pass is not an improvement claim. Legitimate retirements/renames can require an operator-reviewed change to the suite; the dream API cannot supply replacement labels or an approval report.
+
+The suite has 1–64 unique cases, at most 256 KiB, with at least one retrieval assertion and a 1–20,000 character limit per case. Combined baseline and candidate UTF-8 content/path bytes multiplied by case count must fit 32 MiB. This bounds extra replay work, not the service's existing database load. The work limit is checked before copying evaluator inputs. Large corpora require a smaller suite; do not silently disable a failed gate. Review-heavy replay holds the adoption write transaction; it is intentionally bounded and makes no model or network calls.
+
+Preview/adoption captures the current UTC date once per comparison. Offline experiments require an explicit date. Characters are measured with a fixed revision of zero and mirror directory `/memory`, so changing revision digits or a machine path does not skew the comparison. These normalized characters are neither actual prompt tokens nor measured latency/cost.
+
+Successful gated adoptions store `adoption.replay`: the canonical suite, evaluation date, source/dependency fingerprint, baseline revision, baseline/candidate path and exact-content hash manifests, per-case failures/repairs, and character counts. The source fingerprint covers `recall.rs`, `model.rs`, `replay.rs` and `Cargo.lock`; it is not a complete compiler/platform/build provenance record. Historical content remains in immutable live versions unless redacted. Keep the matching code revision for reproducibility. A preview persists nothing.
+
+Offline experiments open no database:
+
+```sh
+service/target/release/agent-memory-server replay \
+  --suite service/tests/fixtures/replay/suite.json \
+  --baseline service/tests/fixtures/replay/baseline.json \
+  --candidate service/tests/fixtures/replay/candidate.json \
+  --as-of 2026-12-03
+```
+
+Snapshot files are JSON arrays of `{ "path": "…", "content": "complete memory Markdown" }`, up to 16 MiB each and 10,000 memories, validated with the real memory parser. Exit status is 0 for a passing comparison, 2 for failed checks (with a JSON report), and 1 for invalid input or execution failure. No live-memory export is performed automatically.
+
+These are visible regression/development cases, not a hidden test set. The gate cannot tell whether the text at a returned path became false, whether an agent followed it, or whether task outcomes improved. Evidence review remains necessary. See [the research and development design](../docs/design/bio-inspired-memory.md) for the outcome-learning architecture and the limits of the biological analogy.
 
 Each recall appends a line to `recall-log.jsonl` next to the database: `ts`, `client` (the request label, else the token name), `project`, `query`, `role`, `topics`, `revision`, `view`, `pinned`, `returned`, `chars`. Each `/v1/feedback` call appends `ts`, `client` (the token name), `project`, `path`, `why`, `revision` and `view: "useful"`; unlike a recall, it fails if the line can't be written. Neither changes memories or recall.
 

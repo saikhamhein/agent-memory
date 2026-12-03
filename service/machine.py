@@ -31,14 +31,14 @@ CAPABILITIES = ['recall', 'observe']
 
 def load(server):
     config = tomllib.loads(server.read_text())
-    unknown = sorted(set(config) - {'listen', 'database', 'tokens', 'projects'})
+    unknown = sorted(set(config) - {'listen', 'database', 'tokens', 'projects', 'replay_suite'})
     if unknown:
         raise ValueError(f'server.toml has unknown keys {unknown}')
     return config
 
 
 def render(config, tokens):
-    return installer.render_server(config['listen'], config['database'], tokens)
+    return installer.render_server(config['listen'], config['database'], tokens, config.get('replay_suite'))
 
 
 def save(server, config, text):

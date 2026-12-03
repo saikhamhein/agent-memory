@@ -1,4 +1,4 @@
-use agent_memory_server::{api, config::Config, store::Store};
+use agent_memory_server::{api, config::Config, replay, store::Store};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
@@ -12,6 +12,18 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Compare explicit JSON memory snapshots offline; never opens a database.
+    Replay {
+        #[arg(long)]
+        suite: PathBuf,
+        #[arg(long)]
+        baseline: PathBuf,
+        #[arg(long)]
+        candidate: PathBuf,
+        /// Freeze expiry decisions for reproducible experiments (YYYY-MM-DD).
+        #[arg(long)]
+        as_of: String,
+    },
     /// Serve an existing store; missing databases fail rather than silently starting empty.
     Serve {
         #[arg(long)]
@@ -50,6 +62,27 @@ enum Command {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
+        Command::Replay {
+            suite,
+            baseline,
+            candidate,
+            as_of,
+        } => {
+            let suite = replay::Suite::load(&suite)?;
+            let read = |path: &std::path::Path| -> anyhow::Result<Vec<replay::Entry>> {
+                Ok(serde_json::from_str(&replay::read_bounded(
+                    path,
+                    replay::MAX_SNAPSHOT_BYTES,
+                )?)?)
+            };
+            let date = chrono::NaiveDate::parse_from_str(&as_of, "%Y-%m-%d")?;
+            anyhow::ensure!(date.to_string() == as_of, "as_of must use YYYY-MM-DD");
+            let report = replay::compare(&suite, &read(&baseline)?, &read(&candidate)?, date)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            if report["passed"] != true {
+                std::process::exit(2);
+            }
+        }
         Command::Init { database } => {
             Store::init(&database)?;
             println!("Store initialized");

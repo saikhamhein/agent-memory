@@ -49,6 +49,8 @@ Every change is a new immutable version, so any memory can be rolled back. Text 
 
 The design follows Anthropic's Managed Agents [memory stores](https://platform.claude.com/docs/en/managed-agents/memory) and [dreams](https://platform.claude.com/docs/en/managed-agents/dreams), run locally with no API calls. The full design is [docs/design/managed-agents-alignment.md](docs/design/managed-agents-alignment.md).
 
+Dreams can also be checked against an operator-configured retrieval replay suite before adoption. The optional gate rejects retrieval regressions on the actual merged result; an offline replay command compares explicit snapshots without accessing the store. See [measured consolidation](service/README.md#measured-consolidation) and the [bio-inspired development design](docs/design/bio-inspired-memory.md). Passing these checks does not establish memory truth or real-world learning gains.
+
 ## Size limits
 
 | Limit | Value | Why |
@@ -139,7 +141,7 @@ A memory's path sets when it loads:
 | `/global/<slug>.md` | every session |
 | `/projects/<root segments…>/<slug>.md` | sessions in that project root or below it |
 
-A project root is the checkout's path (`/projects/home/me/code/app/…`) or, for a repository with an `origin` remote, the remote (`/projects/github.com/owner/repo/…`). A remote root is found from any checkout of the repository on any machine, whatever the path or URL form; prefer it. `agent-memory-client project [DIR]` prints the directory a project's memories belong in.
+A project root is the checkout's path (`/projects/work/code/app/…`) or, for a repository with an `origin` remote, the remote (`/projects/github.com/owner/repo/…`). A remote root is found from any checkout of the repository on any machine, whatever the path or URL form; prefer it. `agent-memory-client project [DIR]` prints the directory a project's memories belong in.
 | `/topics/<topic>/<slug>.md` | a matching query, or a session that requests the topic |
 | `/roles/<role>/<slug>.md` | a matching query, or a session that requests the role |
 
@@ -169,7 +171,9 @@ Dreams run without asking. A dream adds, rewrites, merges and deletes memories, 
 
 Ask Claude Code or Codex to "run a dream". The `dream-memory` skill ([skill/dream-memory/SKILL.md](skill/dream-memory/SKILL.md)) holds the procedure: list the session logs that changed since the last dream (`scripts/catalog.py`), read them, edit the output store, review the diff, then adopt it or cancel. One dream runs at a time.
 
-For a daily run, a desktop scheduler task can use [ops/daily-memory-dream.md](ops/daily-memory-dream.md) as its prompt.
+The local catalog keeps stable content hashes pending until a completed review explicitly acknowledges an immutable batch. Scanning never marks logs reviewed. Overflow survives later scans, and missing/replaced versions remain visible coverage gaps. The first upgrade conservatively requeues previously discovered logs because discovery was not proof of review.
+
+For a daily run, a desktop scheduler task can use [ops/daily-memory-dream.md](ops/daily-memory-dream.md) as its prompt. Installation synchronizes the prompt of an existing Claude desktop `daily-memory-dream` task; it does not create a task or change its timing.
 
 ## Undo and redaction
 

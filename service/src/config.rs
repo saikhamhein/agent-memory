@@ -24,6 +24,9 @@ pub struct Config {
     pub listen: SocketAddr,
     pub database: PathBuf,
     pub tokens: Vec<Token>,
+    /// Operator-owned regression specification, never supplied by a dream request.
+    #[serde(default)]
+    pub replay_suite: Option<PathBuf>,
 }
 
 impl Config {
@@ -33,6 +36,10 @@ impl Config {
         Ok(config)
     }
     pub fn validate(&self) -> anyhow::Result<()> {
+        if let Some(path) = &self.replay_suite {
+            anyhow::ensure!(path.is_absolute(), "replay_suite must be an absolute path");
+            crate::replay::Suite::load(path)?;
+        }
         anyhow::ensure!(
             self.database.is_absolute(),
             "database must be an absolute path"

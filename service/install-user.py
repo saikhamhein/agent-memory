@@ -98,8 +98,12 @@ def toml_string(value):
     return json.dumps(str(value), ensure_ascii=False)
 
 
-def render_server(listen, database, tokens):
+def render_server(listen, database, tokens, replay_suite=None):
     text = f'listen = {toml_string(listen)}\ndatabase = {toml_string(database)}\n'
+    if replay_suite is not None:
+        if not isinstance(replay_suite, str) or not Path(replay_suite).is_absolute():
+            raise ValueError('replay_suite must be an absolute path')
+        text += f'replay_suite = {toml_string(replay_suite)}\n'
     for token in tokens:
         text += (f'\n[[tokens]]\nname = {toml_string(token["name"])}\nsha256 = {toml_string(token["sha256"])}\n'
                  f'capabilities = {json.dumps(token["capabilities"])}\n')
@@ -118,7 +122,7 @@ def reconcile_tokens(server_text, client_text):
     """Token reconcile (design §3.6): `agent-session` = [recall, observe] in client.json, no `agent-recall`,
     no `[projects]`; every other token is kept as it is. Returns the new (server.toml, client.json) texts."""
     config = tomllib.loads(server_text)
-    unknown = sorted(set(config) - {'listen', 'database', 'tokens', 'projects'})
+    unknown = sorted(set(config) - {'listen', 'database', 'tokens', 'projects', 'replay_suite'})
     if unknown:
         raise ValueError(f'server.toml has unknown keys {unknown}; remove them and rerun')
     client = json.loads(client_text) if client_text else {}
@@ -128,7 +132,7 @@ def reconcile_tokens(server_text, client_text):
         secret = secrets.token_hex(32)
     session = {'name': 'agent-session', 'sha256': digest(secret), 'capabilities': ['recall', 'observe']}
     kept = [t for t in tokens if t['name'] not in ('agent-session', 'agent-recall')]
-    return (render_server(config['listen'], config['database'], [session, *kept]),
+    return (render_server(config['listen'], config['database'], [session, *kept], config.get('replay_suite')),
             credentials(client.get('url', URL), secret))
 
 
@@ -148,6 +152,7 @@ def write_config(files, runtime):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--replay-suite', type=Path, help='Enable a local operator-authored replay suite (absolute path)')
     parser.add_argument('--database', type=Path,
                         help='Existing authoritative SQLite database; required on a first install, then read from server.toml')
     parser.add_argument('--migrate', action='store_true',
@@ -202,6 +207,11 @@ def main():
             'capabilities': ['recall', 'observe', 'review', 'promote']}])
     try:
         files[server], files[client] = reconcile_tokens(server_text, client.read_text() if client.exists() else None)
+        if args.replay_suite is not None:
+            if not args.replay_suite.is_absolute() or not args.replay_suite.is_file():
+                raise ValueError('--replay-suite must name an existing absolute file')
+            cfg = tomllib.loads(files[server])
+            files[server] = render_server(cfg['listen'], cfg['database'], cfg['tokens'], str(args.replay_suite))
     except ValueError as error:
         parser.error(str(error))
     if args.migrate:
@@ -216,6 +226,7 @@ def main():
     start(bin_dir)
     link_skill(links, checkout / 'skill/dream-memory')
     carry_catalog(checkout, home)
+    sync_scheduled_prompt(checkout, home)
     print('Installed and started agent-memory.service on http://127.0.0.1:8787')
     print('Credentials are in ~/.config/agent-memory (not printed).')
 
@@ -228,12 +239,23 @@ def link_skill(links, skill):
 
 
 def carry_catalog(checkout, home):
-    # The catalog used to live in the checkout; without it the next dream takes every log for new.
+    # Preserve legacy discovery metadata, never treat it as reviewed content.
     old = checkout / 'sources/latest-catalog.json'
     state = Path(os.environ.get('XDG_STATE_HOME') or home / '.local/state') / 'agent-memory/sources'
     if old.exists() and not (state / old.name).exists():
         state.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(old, state / old.name)
+
+
+def sync_scheduled_prompt(checkout, home):
+    """Update an existing Claude desktop dream prompt, without creating/rescheduling a task."""
+    task = home / '.claude/scheduled-tasks/daily-memory-dream/SKILL.md'
+    if task.is_file():
+        source = checkout / 'ops/daily-memory-dream.md'
+        atomic_copy(source, task, 0o600)
+        if task.read_bytes() != source.read_bytes():
+            raise RuntimeError('Scheduled dream prompt differs after synchronization')
+        print('Synchronized the existing daily-memory-dream prompt.')
 
 
 def install(binary, source, server, files, runtime, bin_dir, unit_dir):
