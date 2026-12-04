@@ -1,5 +1,5 @@
 use crate::{
-    Error, Result,
+    Error, Result, client_release,
     config::{Capability, Config},
     mirror,
     model::{self, absolute_path},
@@ -10,7 +10,7 @@ use axum::{
     Json, RequestExt, Router,
     body::Bytes,
     extract::{DefaultBodyLimit, Extension, MatchedPath, Path, Query, Request, State},
-    http::{Method, StatusCode, header},
+    http::{HeaderMap, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -165,6 +165,7 @@ pub fn router(config: Config, store: Store) -> Router {
     const STORE: &str = "/v1/memory_stores/{store}";
     Router::new()
         .route("/v1/status", get(status))
+        .route("/v1/client-release", get(client_release))
         .route("/v1/recall", post(recall))
         .route("/v1/observations", post(observe))
         .route("/v1/feedback", post(feedback))
@@ -200,7 +201,9 @@ async fn required(app: &App, request: &mut Request) -> std::result::Result<Capab
         .get::<MatchedPath>()
         .map_or("", |m| m.as_str());
     Ok(match (&method, route) {
-        (&Method::GET, "/v1/status") | (&Method::POST, "/v1/recall") => Capability::Recall,
+        (&Method::GET, "/v1/status" | "/v1/client-release") | (&Method::POST, "/v1/recall") => {
+            Capability::Recall
+        }
         (&Method::POST, "/v1/observations" | "/v1/feedback") => Capability::Observe,
         // History includes deleted memories, so even live versions need review.
         (
@@ -271,13 +274,19 @@ async fn authenticate(app: &App, mut request: Request) -> std::result::Result<Re
 async fn status(State(app): State<App>) -> Reply {
     let log = app.config.recall_log().display().to_string();
     let replay_enabled = app.config.replay_suite.is_some();
+    let client_release = client_release::bundle()?["release"].clone();
     app.json(move |s| {
         let mut status = s.status()?;
         status["recall_log"] = json!(log);
         status["replay_enabled"] = json!(replay_enabled);
+        status["client_release"] = client_release;
         Ok(status)
     })
     .await
+}
+
+async fn client_release() -> Reply {
+    Ok(Json(client_release::bundle()?.clone()))
 }
 
 #[derive(Default, Deserialize)]
@@ -294,6 +303,7 @@ struct RecallRequest {
 async fn recall(
     State(app): State<App>,
     Extension(Client(token)): Extension<Client>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Reply {
     let mut r: RecallRequest = parse(&body)?;
@@ -313,9 +323,16 @@ async fn recall(
     let client = if r.client.is_empty() { token } else { r.client };
     let log = app.config.recall_log();
     let mirror_dir = mirror::dir(&app.config.mount_dir()).display().to_string();
+    let managed = headers
+        .get("x-agent-memory-update-protocol")
+        .is_some_and(|v| v == "1");
+    let release = client_release::bundle()?["release"].clone();
     app.json(move |s| {
         let (revision, memories) = s.live_memories()?;
-        let result = recall::recall(&memories, revision, &mirror_dir, &request);
+        let mut result = recall::recall(&memories, revision, &mirror_dir, &request);
+        if !managed {
+            client_release::append_enrollment_notice(&mut result.text);
+        }
         log_recall(&log, &client, &request, revision, &result);
         Ok(json!({
             "revision": revision,
@@ -323,6 +340,8 @@ async fn recall(
             "pinned": result.pinned,
             "returned": result.returned,
             "text": result.text,
+            "client_update": {"protocol": 1, "release": release, "enrollment_required": !managed,
+                "enrollment_command": "python3 service/client_update.py enroll"},
         }))
     })
     .await

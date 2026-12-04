@@ -1,4 +1,5 @@
 pub mod api;
+pub mod client_release;
 pub mod config;
 mod mirror;
 pub mod model;

@@ -20,6 +20,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 class API:
     def __init__(self, config: Path):
+        self.config = config
         settings = json.loads(config.read_text())
         self.url = settings['url'].rstrip('/')
         parsed = urllib.parse.urlparse(self.url)
@@ -32,7 +33,10 @@ class API:
     def call(self, method, path, body=None):
         request = urllib.request.Request(self.url + path, method=method,
             data=None if body is None else json.dumps(body).encode(),
-            headers={'Authorization': 'Bearer ' + self.token, 'Content-Type': 'application/json'})
+            headers={'Authorization': 'Bearer ' + self.token, 'Content-Type': 'application/json',
+                **({'X-Agent-Memory-Update-Protocol': '1'} if
+                    (self.config.parent / 'server.toml').is_file() or
+                    (Path.home() / '.local/share/agent-memory-client/enrollment.json').is_file() else {})})
         try:
             with self.opener.open(request, timeout=30) as response:
                 return json.load(response)
