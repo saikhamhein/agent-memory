@@ -17,7 +17,7 @@ spec.loader.exec_module(updater)
 def bundle(extra=''):
     files = {name: {'content': (REPO / name).read_text()} for name in updater.FILES}
     files['README.md']['content'] += extra
-    return rehash({'protocol': 1, 'files': files})
+    return rehash({'protocol': 2, 'files': files})
 
 
 def rehash(value):
@@ -40,7 +40,12 @@ class UpdateTests(unittest.TestCase):
 
     def enroll(self):
         with patch.object(updater, 'systemctl'):
-            return updater.enroll(self.home)
+            origin = json.loads(self.config.read_text())['url']
+            approved = updater.fetch(self.config, origin)['release']
+            return updater.enroll(self.home, approved)
+
+    def apply(self):
+        return updater.update(self.home, bundle()['release'])
 
     def test_real_release_matches_source_and_enrollment_preserves_credentials(self):
         expected = bundle()
@@ -66,7 +71,7 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(hook.returncode, 0, hook.stderr)
         self.assertIn('Shared agent memory', hook.stdout)
         self.assertFalse(list((self.root / 'current').resolve().rglob('__pycache__')))
-        self.assertEqual(updater.update(self.home)['installed'], expected['release'])
+        self.assertEqual(self.apply()['installed'], expected['release'])
 
     def test_installed_updater_progresses_a_b_c_and_rolls_back_failed_candidate(self):
         # A real HTTP release source permits exercising the installed executable and its successor.
@@ -81,6 +86,7 @@ class UpdateTests(unittest.TestCase):
                     body = selected[0]
                 elif self.path == '/v1/status':
                     body = server.api('GET', '/v1/status')[1]
+                    body['client_release'] = selected[0]['release']
                 else:
                     self.send_error(404)
                     return
@@ -105,8 +111,11 @@ class UpdateTests(unittest.TestCase):
             self.enroll()
             first = updater.installed(self.root)
 
-            def run(ok=True):
-                result = subprocess.run([sys.executable, str(self.home / '.local/bin/agent-memory-update'), 'run'],
+            def run(ok=True, command='apply'):
+                args = [command]
+                if command == 'apply':
+                    args += ['--approved-release', selected[0]['release']]
+                result = subprocess.run([sys.executable, str(self.home / '.local/bin/agent-memory-update'), *args],
                     capture_output=True, text=True, env=self.env, timeout=50)
                 self.assertEqual(result.returncode == 0, ok, result.stderr)
                 return result
@@ -119,6 +128,8 @@ class UpdateTests(unittest.TestCase):
             self.assertIsNotNone(json.loads((self.root / 'status.json').read_text())['error'])
             selected[0] = bundle('\nB')
             second = selected[0]['release']
+            run(command='run')
+            self.assertEqual(updater.installed(self.root), first)  # An old timer command cannot install.
             run()
             self.assertEqual(updater.installed(self.root), second)
             self.assertEqual(updater.previous_release(self.root), first)
@@ -143,13 +154,13 @@ class UpdateTests(unittest.TestCase):
         invalid = []
         value = bundle(); value['files']['../escape'] = value['files'].pop('README.md'); invalid.append(value)
         value = bundle(); value['files']['README.md']['content'] += 'corrupt'; invalid.append(value)
-        value = bundle(); value['protocol'] = 2; invalid.append(value)
+        value = bundle(); value['protocol'] = 1; invalid.append(value)
         value = bundle(); value['release'] = 'a' * 64; invalid.append(value)
         value = bundle(); value['files']['service/client.py']['content'] = 'invalid syntax !'; invalid.append(rehash(value))
         for value in invalid:
             with self.subTest(release=value['release']), patch.object(updater, 'fetch', return_value=value):
                 with self.assertRaises((ValueError, SyntaxError)):
-                    updater.update(self.home)
+                    updater.update(self.home, value['release'])
                 self.assertEqual(updater.installed(self.root), before)
 
     def test_rejects_generation_drift_and_preserves_active_release(self):
@@ -158,7 +169,7 @@ class UpdateTests(unittest.TestCase):
         extra = self.root / 'releases' / release / 'service/json.py'
         extra.write_text('raise SystemExit(1)')
         with self.assertRaisesRegex(ValueError, 'Unexpected generation'):
-            updater.update(self.home)
+            self.apply()
         self.assertEqual(updater.installed(self.root), release)
 
     def test_link_switch_recovers_after_interrupted_temporary_link(self):
@@ -167,20 +178,15 @@ class UpdateTests(unittest.TestCase):
         updater.atomic_link(self.root / 'current', Path('releases') / ('b' * 64))
         self.assertEqual(updater.installed(self.root), 'b' * 64)
 
-    def test_no_manager_or_unreachable_server_does_not_change_existing_install(self):
+    def test_unreachable_server_does_not_change_existing_install(self):
         binary = self.home / '.local/bin/agent-memory-client'
         binary.parent.mkdir(parents=True)
         binary.write_text('old')
-        with patch.object(updater, 'systemctl', side_effect=RuntimeError('no manager')):
-            with self.assertRaises(RuntimeError):
-                updater.enroll(self.home)
-        self.assertEqual(binary.read_text(), 'old')
-        self.assertFalse((self.root / 'enrollment.json').exists())
         self.enroll()
         before = updater.installed(self.root)
         self.server.stop()
         with self.assertRaises(OSError):
-            updater.update(self.home)
+            self.apply()
         self.assertEqual(updater.installed(self.root), before)
 
     def test_origin_change_and_local_link_changes_fail_closed(self):
@@ -189,12 +195,12 @@ class UpdateTests(unittest.TestCase):
         settings['url'] = 'https://elsewhere.example'
         self.config.write_text(json.dumps(settings))
         with self.assertRaisesRegex(ValueError, 'origin changed'):
-            updater.update(self.home)
+            self.apply()
         path = next(iter(self.links))
         path.unlink()
         path.write_text('custom')
         with self.assertRaisesRegex(ValueError, 'changed locally'):
-            updater.update(self.home)
+            self.apply()
         self.assertEqual(path.read_text(), 'custom')
 
     def test_server_host_cannot_be_enrolled(self):
@@ -202,20 +208,64 @@ class UpdateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'server host'):
             self.enroll()
 
-    def test_timer_failure_is_repairable_by_enrollment_retry(self):
-        def fail(*args):
-            if args[0] == 'enable':
-                raise RuntimeError('timer start failed')
-        with patch.object(updater, 'systemctl', side_effect=fail):
+    def test_approved_migration_disables_old_timer_and_never_creates_one(self):
+        timer = self.home / '.config/systemd/user/agent-memory-client-update.timer'
+        timer.parent.mkdir(parents=True)
+        timer.write_text('old timer')
+        with patch.object(updater, 'systemctl', side_effect=RuntimeError('no manager')):
             with self.assertRaises(RuntimeError):
-                updater.enroll(self.home)
-        self.assertTrue((self.root / 'enrollment.json').exists())
-        self.enroll()
+                updater.enroll(self.home, bundle()['release'])
+        self.assertFalse((self.root / 'enrollment.json').exists())
+        with patch.object(updater, 'systemctl') as ctl:
+            updater.enroll(self.home, bundle()['release'])
+        ctl.assert_called_once_with('disable', '--now', 'agent-memory-client-update.timer')
         updater.check_links(self.links)
-        unit = (self.home / '.config/systemd/user/agent-memory-client-update.service').read_text()
-        self.assertIn('agent-memory-update" run', unit)
-        self.assertIn('ExecStart="' + sys.executable + '" ', unit)
-        self.assertNotIn('sudo', unit)
+        self.assertFalse((timer.parent / 'agent-memory-client-update.service').exists())
+
+    def test_missing_or_stale_approval_cannot_stage_or_enroll(self):
+        with patch.object(updater, 'stage', side_effect=AssertionError('must not execute')):
+            for approved in (None, 'bad', 'a' * 64):
+                with self.subTest(approved=approved), self.assertRaises(ValueError):
+                    updater.enroll(self.home, approved)
+        self.assertFalse((self.root / 'enrollment.json').exists())
+        self.enroll()
+        before = updater.installed(self.root)
+        with patch.object(updater, 'stage', side_effect=AssertionError('must not execute')):
+            for approved in (None, 'b' * 64):
+                with self.assertRaises(ValueError):
+                    updater.update(self.home, approved)
+            self.assertEqual(updater.check(self.home)['available_release'], before)
+        self.assertEqual(updater.installed(self.root), before)
+
+    def test_later_preserves_install_and_survives_failed_checks(self):
+        self.enroll()
+        before = updater.installed(self.root)
+        deferred = updater.later(self.home, before)
+        self.assertEqual(deferred['origin'], self.server.url)
+        self.assertEqual(deferred['release'], before)
+        self.server.stop()
+        with self.assertRaises(OSError):
+            updater.check(self.home)
+        self.assertEqual(json.loads((self.root / 'deferred.json').read_text()), deferred)
+        self.assertEqual(updater.installed(self.root), before)
+
+    def test_deployed_protocol_one_updater_rejects_consent_release(self):
+        # Freeze the already deployed implementation rather than simulating its validator.
+        # Frozen from commit bc121fd52029bd152a1807d0f83950c4efa9e7a5; works in source archives too.
+        old = (SERVICE / 'tests/fixtures/client_update_v1.py').read_bytes()
+        self.assertEqual(updater.digest(old), '4ec2e701e6eb9fab30f45072f0c14b1087c1d49709096684acce96c47a5bf53a')
+        script = self.server.root / 'old-updater.py'
+        script.write_bytes(old)
+        self.enroll()
+        before = updater.installed(self.root)
+        (self.root / 'enrollment.json').write_text(json.dumps({'protocol': 1, 'origin': self.server.url}))
+        generations = set((self.root / 'releases').iterdir())
+        result = subprocess.run([sys.executable, str(script), 'run'], env=self.env,
+            capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Unsupported update protocol', result.stderr)
+        self.assertEqual(updater.installed(self.root), before)
+        self.assertEqual(set((self.root / 'releases').iterdir()), generations)
 
 
 if __name__ == '__main__':

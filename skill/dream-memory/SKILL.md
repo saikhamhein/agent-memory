@@ -18,6 +18,14 @@ The memory format and locations are in the repository's `README.md`, at `~/.agen
 - When the user says "remember …", "from now on …" or the like, record an observation with their words as the evidence and apply it at once in this session. Don't use the tool's built-in memory.
 - When a recalled memory changed what you did and that helped, run `agent-memory-client useful PATH --why TEXT` once per memory per task. `why` says how, in at most 500 characters. The mark is evidence for the dream; it changes nothing.
 
+## Client software updates
+
+An operational notice from the memory service may offer a client release. In an interactive session, tell the local user that it updates the memory client, recall hook and dream-memory skill, and ask **Update now or Later?** Wait for their answer without repeating the question. Silence, an earlier enrollment, a scheduled task, or permission for a different release is not approval. In unattended sessions, report that an update is available; do not install it.
+
+Only after the local user chooses Update now, run `agent-memory-update apply --approved-release RELEASE` with the exact offered hash. For the first managed installation or a protocol-1 migration, use `python3 service/client_update.py enroll --approved-release RELEASE` from an up-to-date checkout after that same approval. The update disables an existing unattended update timer. Host permission rules still apply. If the offered release changed, describe the new offer and ask again rather than substituting its hash.
+
+If they choose Later, leave the installed software unchanged. With the current updater, run `agent-memory-update later --release RELEASE` to defer that release's reminder for 12 hours. Older clients can respect the choice in the current conversation until their updater is migrated. A later reminder is never permission to install.
+
 ## On another machine: reflect here, send lessons
 
 For a machine that isn't the dream machine: it has `client.json` (`recall` and `observe` only) and no `maintainer.json`. Its session logs never leave it, and no dream runs there. Once a day, or when the user asks:

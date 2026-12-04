@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Enroll a Linux client once, then install complete releases from its memory server."""
+"""Check for client releases; install only the exact release approved by the local user."""
 import argparse
 import fcntl
 import hashlib
@@ -33,7 +33,7 @@ def digest(data):
 def validate(bundle):
     if not isinstance(bundle, dict) or set(bundle) != {'protocol', 'release', 'files'}:
         raise ValueError('Invalid release envelope')
-    if type(bundle['protocol']) is not int or bundle['protocol'] != 1:
+    if type(bundle['protocol']) is not int or bundle['protocol'] != 2:
         raise ValueError('Unsupported update protocol')
     files = bundle['files']
     if not isinstance(files, dict) or set(files) != FILES:
@@ -88,18 +88,22 @@ def trusted_url(url):
     return url.rstrip('/')
 
 
-def fetch(config, origin):
+def request(config, origin, path, limit=MAX_BYTES):
     settings = json.loads(config.read_text())
     if trusted_url(settings['url']) != origin:
         raise ValueError('Server origin changed; explicit re-enrollment is required')
-    request = urllib.request.Request(origin + '/v1/client-release',
+    outgoing = urllib.request.Request(origin + path,
         headers={'Authorization': 'Bearer ' + settings['token']})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-    with opener.open(request, timeout=30) as response:
-        data = response.read(MAX_BYTES + 1)
-    if len(data) > MAX_BYTES:
+    with opener.open(outgoing, timeout=30) as response:
+        data = response.read(limit + 1)
+    if len(data) > limit:
         raise ValueError('Release response too large')
-    bundle = json.loads(data)
+    return json.loads(data)
+
+
+def fetch(config, origin):
+    bundle = request(config, origin, '/v1/client-release')
     validate(bundle)
     return bundle
 
@@ -177,28 +181,32 @@ def stage(root, bundle, config):
     return release
 
 
-def units(home):
-    # systemd quotes literal paths; never interpolate a shell command or use a release-provided unit.
-    def quoted(path):
-        text = str(path).replace('%', '%%').replace('$', '$$')
-        if '\n' in text or '\r' in text:
-            raise ValueError('Newlines are not supported in installation paths')
-        return '"' + text.replace('\\', '\\\\').replace('"', '\\"') + '"'
-    command = quoted(sys.executable) + ' ' + quoted(home / '.local/bin/agent-memory-update')
-    return {
-        'agent-memory-client-update.service': '[Unit]\nDescription=Update shared memory client and skill\n'
-            '[Service]\nType=oneshot\nExecStart=' + command + ' run\nTimeoutStartSec=180\nUMask=0077\n',
-        'agent-memory-client-update.timer': '[Unit]\nDescription=Check shared memory client releases\n'
-            '[Timer]\nOnStartupSec=1min\nOnUnitActiveSec=5min\nRandomizedDelaySec=30s\n'
-            '[Install]\nWantedBy=timers.target\n',
-    }
-
-
 def systemctl(*args):
     subprocess.run(['systemctl', '--user', *args], check=True, capture_output=True, text=True, timeout=30)
 
 
-def enroll(home):
+def stop_legacy_timer(home):
+    if (home / '.config/systemd/user/agent-memory-client-update.timer').exists():
+        systemctl('disable', '--now', 'agent-memory-client-update.timer')
+
+
+def approved_bundle(config, origin, approved_release):
+    if not isinstance(approved_release, str) or not DIGEST.fullmatch(approved_release):
+        raise ValueError('Ask the local user first; --approved-release must name their accepted release')
+    bundle = fetch(config, origin)
+    if bundle['release'] != approved_release:
+        raise ValueError('The offered release changed; ask the local user about the new release')
+    return bundle
+
+
+def receipt(root, release, before):
+    result = {'installed': release, 'previous': before if before != release else previous_release(root),
+              'checked_at': int(time.time()), 'error': None}
+    atomic_file(root / 'status.json', json.dumps(result) + '\n')
+    return result
+
+
+def enroll(home, approved_release=None):
     if sys.version_info < (3, 11):
         raise ValueError('Client updates require Python 3.11 or newer')
     if (home / '.config/agent-memory/server.toml').exists():
@@ -209,12 +217,12 @@ def enroll(home):
     origin = trusted_url(json.loads(config.read_text())['url'])
     if enrollment.exists():
         existing = json.loads(enrollment.read_text())
-        if existing != {'protocol': 1, 'origin': origin}:
+        if existing.get('protocol') not in (1, 2) or existing.get('origin') != origin:
             raise ValueError('Existing enrollment differs; inspect it before changing trust')
         check_links(links)
-    systemctl('show-environment')  # A usable user manager is required, before modifying installation.
-    bundle = fetch(config, origin)
+    bundle = approved_bundle(config, origin, approved_release)
     release = stage(root, bundle, config)
+    stop_legacy_timer(home)
     if not enrollment.exists():
         backup = root / 'bootstrap-backup'
         if backup.exists():
@@ -231,7 +239,7 @@ def enroll(home):
                 changed.append((path, saved))
                 atomic_link(path, target)
             atomic_link(root / 'current', Path('releases') / release)
-            atomic_file(enrollment, json.dumps({'protocol': 1, 'origin': origin}) + '\n')
+            atomic_file(enrollment, json.dumps({'protocol': 2, 'origin': origin}) + '\n')
         except Exception:
             for path, saved in reversed(changed):
                 path.unlink(missing_ok=True)
@@ -243,31 +251,52 @@ def enroll(home):
                 (root / 'current').unlink(missing_ok=True)
             backup.rmdir()
             raise
-    for name, content in units(home).items():
-        atomic_file(home / '.config/systemd/user' / name, content)
-    systemctl('daemon-reload')
-    systemctl('enable', '--now', 'agent-memory-client-update.timer')
-    return update(home)
+        return receipt(root, release, None)
+    return update(home, approved_release)
 
 
-def update(home):
+def update(home, approved_release=None):
     root, links = locations(home)
     enrollment = json.loads((root / 'enrollment.json').read_text())
-    if enrollment.get('protocol') != 1:
+    if enrollment.get('protocol') not in (1, 2):
         raise ValueError('Unsupported enrollment protocol')
     check_links(links)
     config = home / '.config/agent-memory/client.json'
-    bundle = fetch(config, enrollment['origin'])
+    bundle = approved_bundle(config, enrollment['origin'], approved_release)
     before = installed(root)
     release = stage(root, bundle, config)
+    stop_legacy_timer(home)
     if release != before:
         if before:
             atomic_link(root / 'previous', Path('releases') / before)
         atomic_link(root / 'current', Path('releases') / release)
-    receipt = {'installed': release, 'previous': before if before != release else previous_release(root),
-               'checked_at': int(time.time()), 'error': None}
-    atomic_file(root / 'status.json', json.dumps(receipt) + '\n')
-    return receipt
+    atomic_file(root / 'enrollment.json', json.dumps({'protocol': 2, 'origin': enrollment['origin']}) + '\n')
+    return receipt(root, release, before)
+
+
+def check(home):
+    root, _ = locations(home)
+    config = home / '.config/agent-memory/client.json'
+    origin = trusted_url(json.loads(config.read_text())['url'])
+    if (root / 'enrollment.json').exists():
+        origin = json.loads((root / 'enrollment.json').read_text())['origin']
+    status = request(config, origin, '/v1/status', 65536)
+    release = status.get('client_release')
+    if not isinstance(release, str) or not DIGEST.fullmatch(release):
+        raise ValueError('Server did not offer a valid release')
+    return {'installed': installed(root), 'available_release': release,
+            'update_available': installed(root) != release, 'approval_required': True}
+
+
+def later(home, release):
+    if not isinstance(release, str) or not DIGEST.fullmatch(release):
+        raise ValueError('Specify the release the local user deferred')
+    config = home / '.config/agent-memory/client.json'
+    deferred = {'release': release, 'origin': trusted_url(json.loads(config.read_text())['url']),
+                'until': int(time.time()) + 12 * 60 * 60}
+    root, _ = locations(home)
+    atomic_file(root / 'deferred.json', json.dumps(deferred) + '\n')
+    return deferred
 
 
 def previous_release(root):
@@ -277,8 +306,14 @@ def previous_release(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('enroll', 'run', 'status'))
+    parser.add_argument('command', choices=('enroll', 'apply', 'check', 'run', 'later', 'status'))
+    parser.add_argument('--approved-release', help='Exact release explicitly accepted by the local user')
+    parser.add_argument('--release', help='Release the user chose to defer for 12 hours')
     args = parser.parse_args()
+    if args.command in ('enroll', 'apply') and not args.approved_release:
+        parser.error('Ask the local user to approve a release, then pass --approved-release')
+    if args.command == 'later' and not args.release:
+        parser.error('later requires --release')
     home = Path.home()
     root, _ = locations(home)
     if args.command == 'status':
@@ -289,7 +324,14 @@ def main():
     with (root / 'update.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            result = enroll(home) if args.command == 'enroll' else update(home)
+            if args.command == 'enroll':
+                result = enroll(home, args.approved_release)
+            elif args.command == 'apply':
+                result = update(home, args.approved_release)
+            elif args.command == 'later':
+                result = later(home, args.release)
+            else:
+                result = check(home)  # Legacy timer's run command is now strictly check-only.
         except Exception as error:
             # Record the error class, not exception text which could include a URL credential.
             atomic_file(root / 'status.json', json.dumps({'installed': installed(root),

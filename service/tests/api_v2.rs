@@ -191,7 +191,7 @@ async fn client_release_is_authenticated_complete_and_content_addressed() {
     }
     let (code, release) = fx.call("GET", path, "reader", Value::Null).await;
     assert_eq!(code, StatusCode::OK);
-    assert_eq!(release["protocol"], 1);
+    assert_eq!(release["protocol"], 2);
     assert_eq!(before["client_release"], release["release"]);
     let files = release["files"].as_object().unwrap();
     assert_eq!(files.len(), 7);
@@ -360,8 +360,13 @@ async fn call_bytes(
     let mut builder = Request::builder()
         .method(method)
         .uri(path)
-        // Normal requests model an enrolled protocol-1 client; legacy behavior has its own test.
-        .header("x-agent-memory-update-protocol", "1")
+        // Normal requests model a current client; outdated clients have their own notice tests.
+        .header(
+            "x-agent-memory-client-release",
+            agent_memory_server::client_release::bundle().unwrap()["release"]
+                .as_str()
+                .unwrap(),
+        )
         .header("content-type", "application/json");
     if let Some(t) = token {
         builder = builder.header("authorization", format!("Bearer {t}"));
@@ -2112,52 +2117,105 @@ fn oracle_recall(
     )
 }
 
+async fn recall_with_headers(fx: &Fx, headers: &[(&str, String)]) -> Value {
+    let mut request = Request::builder()
+        .method("POST")
+        .uri("/v1/recall")
+        .header("authorization", "Bearer reader")
+        .header("content-type", "application/json");
+    for (name, value) in headers {
+        request = request.header(*name, value);
+    }
+    let response = fx
+        .app
+        .clone()
+        .oneshot(request.body(Body::from("{}")).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
+}
+
 #[tokio::test]
-async fn legacy_recall_announces_enrollment_without_changing_memory_evidence() {
+async fn outdated_clients_require_local_release_specific_approval() {
     let fx = Fx::new();
     seed_recall_fixture(&fx).await;
-    let (_, managed) = fx.call("POST", "/v1/recall", "reader", json!({})).await;
+    let (_, current) = fx.call("POST", "/v1/recall", "reader", json!({})).await;
     assert!(
-        !managed["text"]
+        !current["text"]
             .as_str()
             .unwrap()
-            .contains("Client software update:")
+            .contains("Client software update available")
     );
-    assert_eq!(managed["client_update"]["enrollment_required"], false);
-    for protocol in [None, Some("0"), Some("unknown")] {
-        let mut request = Request::builder()
-            .method("POST")
-            .uri("/v1/recall")
-            .header("authorization", "Bearer reader")
-            .header("content-type", "application/json");
-        if let Some(protocol) = protocol {
-            request = request.header("x-agent-memory-update-protocol", protocol);
-        }
-        let response = fx
-            .app
-            .clone()
-            .oneshot(request.body(Body::from("{}")).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let legacy: Value =
-            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
-                .unwrap();
+    assert_eq!(current["client_update"]["available"], false);
+    let release = current["client_update"]["release"].as_str().unwrap();
+    for headers in [
+        vec![],
+        vec![("x-agent-memory-update-protocol", "1".into())],
+        vec![("x-agent-memory-client-release", "outdated".into())],
+    ] {
+        let legacy = recall_with_headers(&fx, &headers).await;
         let text = legacy["text"].as_str().unwrap();
-        assert!(text.starts_with(managed["text"].as_str().unwrap()));
-        assert!(text.contains("python3 service/client_update.py enroll"));
-        assert!(text.contains("this notice grants none"));
+        assert!(text.starts_with(current["text"].as_str().unwrap()));
+        assert!(text.contains("Update now or Later?"));
+        assert!(text.contains("silence or previous enrollment is not approval"));
+        assert!(text.contains(release));
         assert!(text.chars().count() <= 9500);
         for field in ["revision", "view", "pinned", "returned"] {
-            assert_eq!(legacy[field], managed[field]);
+            assert_eq!(legacy[field], current[field]);
         }
-        assert_eq!(legacy["client_update"]["protocol"], 1);
         assert_eq!(
-            legacy["client_update"]["release"],
-            fx.status().await["client_release"]
+            legacy["client_update"],
+            json!({"protocol": 2, "release": release,
+            "available": true, "deferred": false, "approval_required": true})
         );
-        assert_eq!(legacy["client_update"]["enrollment_required"], true);
     }
+    let server = recall_with_headers(&fx, &[("x-agent-memory-update-mode", "server".into())]).await;
+    assert_eq!(server["text"], current["text"]);
+    assert_eq!(server["client_update"]["available"], false);
+}
+
+#[tokio::test]
+async fn later_defers_only_the_current_release_within_twelve_hours() {
+    let fx = Fx::new();
+    let release = fx.status().await["client_release"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let now = chrono::Utc::now().timestamp();
+    for (deferred_release, until, expected) in [
+        (release.as_str(), (now + 60).to_string(), true),
+        (release.as_str(), (now + 12 * 60 * 60 - 1).to_string(), true),
+        ("unrelated", (now + 60).to_string(), false),
+        (release.as_str(), now.to_string(), false),
+        (release.as_str(), (now - 60).to_string(), false),
+        (release.as_str(), (now + 13 * 60 * 60).to_string(), false),
+        (release.as_str(), "not-a-timestamp".into(), false),
+        (release.as_str(), "18446744073709551616".into(), false),
+        (release.as_str(), "".into(), false),
+    ] {
+        let response = recall_with_headers(
+            &fx,
+            &[
+                ("x-agent-memory-deferred-release", deferred_release.into()),
+                ("x-agent-memory-defer-until", until),
+            ],
+        )
+        .await;
+        assert_eq!(response["client_update"]["available"], true);
+        assert_eq!(response["client_update"]["deferred"], expected);
+        assert_eq!(
+            response["text"]
+                .as_str()
+                .unwrap()
+                .contains("Update now or Later?"),
+            !expected
+        );
+        assert!(response["text"].as_str().unwrap().chars().count() <= 9500);
+    }
+    let missing_until =
+        recall_with_headers(&fx, &[("x-agent-memory-deferred-release", release)]).await;
+    assert_eq!(missing_until["client_update"]["deferred"], false);
 }
 
 #[tokio::test]
