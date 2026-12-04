@@ -280,7 +280,8 @@ class ClientTests(unittest.TestCase):
         self.assertEqual((entry['client'], entry['view'], entry['project'], entry['role'], entry['topics']),
                          ('session-start', 'start', '/srv/x', 'coordinator', ['hardware']))
         nothing = self.run_client('recall', '--query', 'kubernetes ingress yaml')
-        self.assertEqual(nothing.stdout, 'No memory matches "kubernetes ingress yaml".\n')
+        self.assertTrue(nothing.stdout.startswith('No memory matches "kubernetes ingress yaml".\n'))
+        self.assertIn('Update now or Later?', nothing.stdout)
         self.assertEqual(self.server.recall_entries()[-1]['view'], 'task')
 
     def test_service_failure_is_an_error_not_an_empty_result(self):
@@ -298,6 +299,8 @@ class HookTests(unittest.TestCase):
         self.server = start_server(self)
         self.server.seed('/global/keep.md', 'Keep it simple', 'Remove what is not needed.', pinned=True)
         self.home, self.env = self.server.home()
+        config = self.home / '.config/agent-memory/server.toml'
+        config.write_text(config.read_text().replace('127.0.0.1:0', self.server.url.removeprefix('http://')))
         self.repo, self.worktree = repo_with_worktree(self.server.root, self.env)
         self.server.seed(project_path(self.repo), 'Project rule', 'Run the project tests first.')
 
@@ -389,11 +392,24 @@ class HookTests(unittest.TestCase):
         hung.listen(8)  # accepts connections in the kernel but never answers
         (self.home / '.config/agent-memory/client.json').write_text(
             json.dumps({'url': 'http://127.0.0.1:%d' % hung.getsockname()[1], 'token': 'fixture-reader'}))
+        config = self.home / '.config/agent-memory/server.toml'
+        config.write_text(config.read_text().replace(self.server.url.removeprefix('http://'),
+            '127.0.0.1:%d' % hung.getsockname()[1]))
         started = time.monotonic()
         text = self.context(self.run_hook())
         self.assertLess(time.monotonic() - started, 20)
         self.assertIn(index.strip(), text)
         self.check_log(self.hook_log()[-1], 'index')
+
+    def test_a_different_selected_server_never_uses_this_computers_mirror(self):
+        self.server.stop()
+        client = self.home / '.config/agent-memory/client.json'
+        for settings in ({'url': 'http://127.0.0.1:1', 'token': 'fixture-reader'},
+                         {'url': self.server.url, 'token': 'different-server-token'}):
+            client.write_text(json.dumps(settings))
+            result = self.run_hook()
+            self.assertEqual((result.returncode, result.stdout), (0, ''))
+            self.check_log(self.hook_log()[-1], 'none')
 
     def test_large_store_stays_under_claude_codes_10000_character_cap(self):
         for i in range(150):

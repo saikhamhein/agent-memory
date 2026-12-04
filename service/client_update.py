@@ -209,8 +209,6 @@ def receipt(root, release, before):
 def enroll(home, approved_release=None):
     if sys.version_info < (3, 11):
         raise ValueError('Client updates require Python 3.11 or newer')
-    if (home / '.config/agent-memory/server.toml').exists():
-        raise ValueError('This is a server host; use update-local.sh there')
     root, links = locations(home)
     enrollment = root / 'enrollment.json'
     config = home / '.config/agent-memory/client.json'

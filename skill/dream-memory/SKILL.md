@@ -58,13 +58,13 @@ Only the daily scheduled dream, or a dream the user asks for, runs this. It uses
    - **What went right.** Do the same read for the good moments: the user approves, thanks or accepts a result with no correction after a choice that wasn't obvious, or a task finishes smoothly and the user moves on. Trace each back to the agent action and name the behaviour behind it. Group them like the mistakes.
    - **Day review.** Across all sessions in this window, sum up the day as four short lists: went wrong, went right, **keep doing**, **stop doing**. Each item names a behaviour and, in a few words, the session it came from.
    - **The review goes into memory, not only into the report.** Every item with the user's own words behind it (a correction, or an approval such as "ok good") is written into the store in step 6: a stop-doing as a rule, a keep-doing as a short memory, or as a confirmed line added to the existing memory that already holds the behaviour, with the date and the user's quote as evidence. Only an item with no user words behind it (an agent's own note) stays out; list it in `coverage`. Write nothing in the store as "keep doing" that the user hasn't confirmed.
-3. **Recall use (last 24 h).** Read the service's recall log, whose path is `recall_log` in `agent-memory-client status`, and the hook's log, `~/.cache/agent-memory/recall-log.jsonl`:
+3. **Recall use (last 24 h).** Read the service's recall log, whose path is `recall_log` in `agent-memory-client --config ~/.config/agent-memory/maintainer.json status`, and the hook's log, `~/.cache/agent-memory/recall-log.jsonl`:
    - count recalls by `client` and `view`. `session-start` is the hook's start view, and a `task` view is a task-specific recall;
    - count hook runs by `via` (`service`, `index`, `none` or `skipped`; `skipped` is a healthy resume or fork) and compare them with the new Claude Code sessions. Flag the hook if a session has no entry, or if runs fell back to `index` or `none`;
    - list projects with session starts but no task view. If agents skip task recalls, strengthen the `self-improve-memory-setup` memory in this dream.
    - **Use (last 30 days).** Count how often recalls returned each memory, and how often sessions marked it useful (`view: "useful"`, with `why`), by slug:
      ```sh
-     log=$(agent-memory-client status | jq -er .recall_log) || exit 1
+     log=$(agent-memory-client --config ~/.config/agent-memory/maintainer.json status | jq -er .recall_log) || exit 1
      jq -r --arg since "$(date -u -d '30 days ago' +%FT%T)" 'select(.ts >= $since) | .returned[]? | sub(".*/"; "") | sub("\\.md$"; "")' "$log" | sort | uniq -c
      jq -r --arg since "$(date -u -d '30 days ago' +%FT%T)" 'select(.ts >= $since and .view == "useful") | .path | sub(".*/"; "") | sub("\\.md$"; "")' "$log" | sort | uniq -c
      ```
@@ -111,7 +111,7 @@ Only the daily scheduled dream, or a dream the user asks for, runs this. It uses
      - If it fails again, report the error. Never retry blindly.
 8a. **Acknowledge completed review.** Only after successful adoption, or a deliberate no-change cancellation after completed review, run `python3 ~/.agents/skills/dream-memory/scripts/catalog.py --ack SESSIONS` using the immutable batch saved in step 1. For partial coverage, add `--only LOCATOR` once per fully processed log. Do not acknowledge after errors, rejected adoption, stale-dream cancellation or an interrupted review. Hashes that changed after scanning remain pending; old acknowledgements never erase newer ones. Retrying an acknowledgement is idempotent. Acknowledgement failure means retrying it later, not rerunning adoption.
 9. **Report.**
-   - Revision before → after (`agent-memory-client status`).
+   - Revision before → after (`agent-memory-client --config ~/.config/agent-memory/maintainer.json status`).
    - Each memory added, changed or removed, one line each with its evidence date.
    - Every change to a pinned memory or to the pinned set, each on a line of its own.
    - Observations kept and dropped.

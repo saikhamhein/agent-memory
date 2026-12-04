@@ -33,8 +33,6 @@ class API:
 
     def call(self, method, path, body=None):
         update_headers = {}
-        if (self.config.parent / 'server.toml').is_file():
-            update_headers['X-Agent-Memory-Update-Mode'] = 'server'
         generation = Path(__file__).resolve().parents[1].name
         if re.fullmatch('[0-9a-f]{64}', generation):
             update_headers['X-Agent-Memory-Client-Release'] = generation

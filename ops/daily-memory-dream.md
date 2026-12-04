@@ -7,6 +7,8 @@ Run the daily dream for the user's shared agent memory store, fully autonomously
 
 Follow the dream cycle in the `dream-memory` skill, `~/.agents/skills/dream-memory/SKILL.md`, every step, every run. It uses `agent-memory-client --config ~/.config/agent-memory/maintainer.json`. This prompt adds only what is specific to the schedule.
 
+Use that explicit maintenance config for every server status and recall-log lookup too, including instructions from an older installed skill. A session's default `client.json` may select a different server even on this machine. This scheduled server-maintenance role does not authorize installing client or skill releases.
+
 ## Authorization
 Dreams are autonomous by design. Scheduling this prompt is the user's standing authorization for every change inside the memory store. The author of this store gave it in these words:
 - 2026-10-29: "updating the memory storage do not need my permission for the recurring dreaming task. I approve".

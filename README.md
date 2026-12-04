@@ -88,22 +88,18 @@ python3 service/install-user.py --database ~/.local/share/agent-memory/memory.sq
 ```
 
 ```bash
-agent-memory-client status
+python3 service/client.py --config ~/.config/agent-memory/server-health.json status
 ```
 
-`install-user.py` copies `agent-memory-server` and `agent-memory-client` to `~/.local/bin`, writes `~/.config/agent-memory/server.toml`, creates two random tokens (`client.json` for sessions, `maintainer.json` for dreams, both mode 0600), starts the `agent-memory` systemd user service, and links the `dream-memory` skill into `~/.claude/skills` and `~/.agents/skills`. To keep the service running after logout, run `loginctl enable-linger "$USER"`.
+`install-user.py` installs `agent-memory-server`, writes its `server.toml`, creates separate `server-health.json` and `maintainer.json` credentials (mode 0600), and starts the systemd user service. It does not install or overwrite session clients, hooks, skills or `client.json`. A client may use a different server on the same machine. To keep the service running after logout, run `loginctl enable-linger "$USER"`.
 
-To update later, run `./update-local.sh` in the checkout. It pulls `master`, rebuilds and reinstalls.
+To update the server later, run `./update-local.sh` in the checkout. It first refuses installed client artifacts linked into the checkout, then pulls `master`, rebuilds and reinstalls only the server. Legacy links must be detached into a preserved copy before editing or pulling their checkout.
 
-Remote clients learn about software and skill releases through memory recall. Their agent asks the local user **Update now or Later?** Only the exact release accepted by that user may be installed; Later leaves the installed version unchanged and can defer the reminder for 12 hours. No automatic installation timer is created. See [user-approved client updates](service/README.md#user-approved-updates-on-client-machines) for commands, legacy migration and limits.
+All clients, including sessions on the server's computer, learn about software and skill releases through memory recall. Their agent asks the local user **Update now or Later?** Only the exact release accepted by that user may be installed; Later leaves the installed version unchanged and can defer the reminder for 12 hours. No automatic installation timer is created. See [user-approved client updates](service/README.md#user-approved-updates-on-client-machines) for credentials, commands, legacy migration and limits.
 
 ## Connect the agents
 
-Claude Code: link the hook, then register it in `~/.claude/settings.json`.
-
-```bash
-mkdir -p ~/.claude/hooks && ln -sfn ~/agent-memory/hooks/agent-memory-recall.py ~/.claude/hooks/agent-memory-recall.py
-```
+After an approved client enrollment creates the stable installed hook path, register that path in `~/.claude/settings.json`. Do not link a live session's hook or skill directly into a changing server checkout.
 
 ```json
 {
