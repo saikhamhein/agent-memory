@@ -6,6 +6,7 @@ service is down or hangs, it injects the read-only mirror's INDEX.md, cut to fit
 10,000-character cap. Each run appends one line to ~/.cache/agent-memory/recall-log.jsonl, so missed
 injections show up. It always exits 0. The client reads ~/.config/agent-memory/client.json; the mirror
 is <database dir>/mnt, with the database named in ~/.config/agent-memory/server.toml."""
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -37,10 +38,17 @@ def from_service(project):
 def from_mirror():
     try:
         config = tomllib.loads((CONFIG / 'server.toml').read_text())
+        selected = json.loads((CONFIG / 'client.json').read_text())
+        # A server on this computer is not necessarily the server this session selected.
+        if selected['url'].rstrip('/') != 'http://' + config['listen']:
+            return ''
+        token_hash = hashlib.sha256(selected['token'].encode()).hexdigest()
+        if not any(t['sha256'] == token_hash and 'recall' in t['capabilities'] for t in config['tokens']):
+            return ''
         index = Path(config['database']).with_name('mnt') / 'shared-agent-memory/INDEX.md'
         text = ('The memory service is unavailable; this is the mirror index. Use the mirror files until it is back.\n\n'
                 + index.read_text())
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return ''
     if len(text) <= START_MAX:
         return text

@@ -203,10 +203,20 @@ class UpdateTests(unittest.TestCase):
             self.apply()
         self.assertEqual(path.read_text(), 'custom')
 
-    def test_server_host_cannot_be_enrolled(self):
-        (self.home / '.config/agent-memory/server.toml').write_text('')
-        with self.assertRaisesRegex(ValueError, 'server host'):
-            self.enroll()
+    def test_colocated_server_does_not_exempt_client_from_approval(self):
+        server_config = self.home / '.config/agent-memory/server.toml'
+        server_config.write_text('server config stays separate')
+        with self.assertRaises(ValueError):
+            updater.enroll(self.home)
+        self.assertFalse((self.root / 'current').exists())
+        self.enroll()
+        self.assertEqual(updater.installed(self.root), bundle()['release'])
+        self.assertEqual(server_config.read_text(), 'server config stays separate')
+        result = subprocess.run([sys.executable, str(self.home / '.local/bin/agent-memory-client'),
+            'recall', '--query', 'installed client version check'], env=self.env, text=True,
+            capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('Update now or Later?', result.stdout)
 
     def test_approved_migration_disables_old_timer_and_never_creates_one(self):
         timer = self.home / '.config/systemd/user/agent-memory-client-update.timer'

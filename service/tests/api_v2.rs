@@ -2171,8 +2171,13 @@ async fn outdated_clients_require_local_release_specific_approval() {
         );
     }
     let server = recall_with_headers(&fx, &[("x-agent-memory-update-mode", "server".into())]).await;
-    assert_eq!(server["text"], current["text"]);
-    assert_eq!(server["client_update"]["available"], false);
+    assert!(
+        server["text"]
+            .as_str()
+            .unwrap()
+            .contains("Update now or Later?")
+    );
+    assert_eq!(server["client_update"]["available"], true);
 }
 
 #[tokio::test]

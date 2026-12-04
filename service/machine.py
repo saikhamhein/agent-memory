@@ -24,7 +24,7 @@ spec = importlib.util.spec_from_file_location('install_user', HERE / 'install-us
 installer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(installer)
 
-RESERVED = {'agent-session', 'agent-recall', 'memory-maintainer'}
+RESERVED = {'agent-session', 'agent-recall', 'memory-maintainer', 'memory-server-health'}
 NAME = re.compile(r'[a-z0-9][a-z0-9-]{0,30}')
 CAPABILITIES = ['recall', 'observe']
 

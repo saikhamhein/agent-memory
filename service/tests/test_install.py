@@ -47,7 +47,7 @@ class ReplayConfigTests(unittest.TestCase):
             tokens = [{'name': 'agent-session', 'sha256': installer.digest(secret),
                        'capabilities': ['recall', 'observe']}]
             text = installer.render_server('127.0.0.1:0', str(Path(tmp) / 'memory.sqlite3'), tokens, suite)
-            reconciled, _ = installer.reconcile_tokens(text, installer.credentials('http://127.0.0.1:0', secret))
+            reconciled, _ = installer.reconcile_server_health(text, None)
             self.assertEqual(tomllib.loads(reconciled)['replay_suite'], suite)
             spec = importlib.util.spec_from_file_location('machine_replay_test', SERVICE / 'machine.py')
             machine = importlib.util.module_from_spec(spec)
@@ -429,13 +429,12 @@ class InstallMigrationGuardTests(unittest.TestCase):
         self.assertTrue(self.box.unit_enabled(), 'and is enabled again, as it was found')
 
 
-SESSION = {'name': 'agent-session', 'capabilities': ['recall', 'observe']}
 MAINTAINER = ['recall', 'observe', 'review', 'promote']
 V1_PROJECTS = '[projects]\nagent-memory = "/srv/projects/agent-memory"\n'
 
 
 class TokenReconcileTests(unittest.TestCase):
-    """Design §3.6: every install leaves an agent-session token and no agent-recall token or [projects]."""
+    """Server readiness owns a separate credential; installed client state is never reconciled."""
 
     def setUp(self):
         self.box = Sandbox(self)
@@ -445,35 +444,37 @@ class TokenReconcileTests(unittest.TestCase):
     def token(self, config, name):
         return next((t for t in config['tokens'] if t['name'] == name), None)
 
-    def assert_reconciled(self, config):
-        self.assertEqual(sorted(t['name'] for t in config['tokens']), ['agent-session', 'memory-maintainer'])
-        self.assertEqual(self.token(config, 'agent-session')['capabilities'], ['recall', 'observe'])
+    def assert_server_health(self, config):
+        self.assertEqual(self.token(config, 'memory-server-health')['capabilities'], ['recall'])
         self.assertEqual(self.token(config, 'memory-maintainer')['capabilities'], MAINTAINER)
         self.assertNotIn('projects', config)
-        client = json.loads((self.config_dir / 'client.json').read_text())
-        self.assertEqual(hashlib.sha256(client['token'].encode()).hexdigest(),
-                         self.token(config, 'agent-session')['sha256'], 'client.json holds the session token')
+        health = json.loads((self.config_dir / 'server-health.json').read_text())
+        self.assertEqual(health['url'], 'http://' + config['listen'])
+        self.assertEqual(hashlib.sha256(health['token'].encode()).hexdigest(),
+                         self.token(config, 'memory-server-health')['sha256'])
 
-    def test_existing_config_gets_session_token(self):
+    def test_existing_config_preserves_all_client_tokens_and_credentials(self):
         server = self.config_dir / 'server.toml'
         server.write_text(server.read_text().replace('[[tokens]]', V1_PROJECTS + '\n[[tokens]]', 1))
+        server.write_text(server.read_text() + '\n[[tokens]]\nname = "agent-session"\nsha256 = "'
+                          + installer.digest('different-session-secret') + '"\ncapabilities = ["recall", "observe"]\n')
         old = {name: (self.config_dir / name).read_bytes() for name in ('server.toml', 'client.json', 'maintainer.json')}
-        old_maintainer = self.box.config()['tokens'][1]
-        self.assertEqual(old_maintainer['name'], 'memory-maintainer')
+        old_tokens = self.box.config()['tokens']
         self.assertIn('projects', self.box.config(), 'the fixture is v1-shaped')
         ran = self.box.install()
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
         config = self.box.config()
-        self.assert_reconciled(config)
-        self.assertEqual(self.token(config, 'memory-maintainer'), old_maintainer, 'the maintainer token is untouched')
+        self.assert_server_health(config)
+        self.assertEqual(config['tokens'][:-1], old_tokens, 'all existing tokens are untouched')
         self.assertEqual((self.config_dir / 'maintainer.json').read_bytes(), old['maintainer.json'])
-        self.assertNotEqual((self.config_dir / 'client.json').read_bytes(), old['client.json'])
-        # server.toml and client.json were copied to runtime/ first, private, byte for byte.
+        self.assertEqual((self.config_dir / 'client.json').read_bytes(), old['client.json'])
+        # Only the changed server config was copied to runtime/, private, byte for byte.
         saved = [path for path in self.box.runtime.iterdir() if path.is_file()]
-        for name in ('server.toml', 'client.json'):
+        for name in ('server.toml',):
             copies = [path for path in saved if path.read_bytes() == old[name]]
             self.assertEqual(len(copies), 1, f'one backup of {name} among {saved}')
             self.assertEqual(copies[0].stat().st_mode & 0o777, 0o600)
+        self.assertFalse([p for p in saved if p.name.startswith('client.json.')])
         # A second run changes nothing: no new token, no new backup.
         before = {path.name: path.read_bytes() for path in self.config_dir.iterdir()}
         backups = sorted(path.name for path in self.box.runtime.iterdir())
@@ -482,18 +483,55 @@ class TokenReconcileTests(unittest.TestCase):
         self.assertEqual({path.name: path.read_bytes() for path in self.config_dir.iterdir()}, before)
         self.assertEqual(sorted(path.name for path in self.box.runtime.iterdir()), backups)
 
-    def test_fresh_install_mints_session_token(self):
+    def test_fresh_server_install_creates_no_client_assets(self):
         self.box.fresh_config()
         ran = self.box.install()
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
         config = self.box.config()
-        self.assert_reconciled(config)
+        self.assert_server_health(config)
+        self.assertEqual(sorted(t['name'] for t in config['tokens']), ['memory-maintainer', 'memory-server-health'])
         maintainer = json.loads((self.config_dir / 'maintainer.json').read_text())
         self.assertEqual(hashlib.sha256(maintainer['token'].encode()).hexdigest(),
                          self.token(config, 'memory-maintainer')['sha256'])
-        for name in ('server.toml', 'client.json', 'maintainer.json'):
+        for name in ('server.toml', 'server-health.json', 'maintainer.json'):
             self.assertEqual((self.config_dir / name).stat().st_mode & 0o777, 0o600, name)
+        for name in ('.config/agent-memory/client.json', '.local/bin/agent-memory-client',
+                     '.local/bin/agent-memory-update', '.claude/hooks/agent-memory-recall.py',
+                     '.claude/skills/dream-memory', '.agents/skills/dream-memory'):
+            self.assertFalse((self.box.home / name).exists(), name)
         self.assertTrue(self.box.service_active())
+
+    def test_fresh_server_and_reinstall_leave_an_independent_remote_client_unchanged(self):
+        self.box.fresh_config()
+        config = self.config_dir / 'client.json'
+        config.write_text('{"url":"https://independent.example","token":"remote-client-secret"}\n')
+        sentinels = [config]
+        for name in ('.local/bin/agent-memory-client', '.local/bin/agent-memory-update',
+                     '.claude/hooks/agent-memory-recall.py', '.claude/skills/dream-memory/SKILL.md',
+                     '.agents/skills/dream-memory/SKILL.md'):
+            path = self.box.home / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('independent client: ' + name)
+            path.chmod(0o640)
+            sentinels.append(path)
+        before = {str(p): (p.read_bytes(), p.stat().st_mode, p.stat().st_ino) for p in sentinels}
+        for _ in range(2):
+            ran = self.box.install()
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+            self.assert_server_health(self.box.config())
+            self.assertEqual({str(p): (p.read_bytes(), p.stat().st_mode, p.stat().st_ino) for p in sentinels}, before)
+        self.assertNotEqual(json.loads((self.config_dir / 'server-health.json').read_text())['url'],
+                            json.loads(config.read_text())['url'])
+
+    def test_broken_existing_health_credential_never_rotates_tokens(self):
+        first = self.box.install()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        before = (self.config_dir / 'server.toml').read_bytes()
+        (self.config_dir / 'server-health.json').write_text(installer.credentials('http://wrong:1', 'wrong-secret'))
+        ran = self.box.install()
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertIn('must match', ran.stderr)
+        self.assertEqual((self.config_dir / 'server.toml').read_bytes(), before)
 
     def test_install_reads_the_database_from_server_toml(self):
         ran = self.box.run(sys.executable, str(self.box.repo / 'service/install-user.py'))
@@ -521,7 +559,8 @@ class UpdateLocalTests(unittest.TestCase):
             self.fail('update-local.sh does not exist')
 
     def installer_calls(self):
-        return [e for e in self.box.events() if e.startswith('python3 ') and 'install-user.py' in e]
+        return [e for e in self.box.events() if e.startswith('python3 ') and 'install-user.py' in e
+                and '--check-client-separation' not in e]
 
     def git(self, cwd, *args):
         subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com', *args], cwd=cwd, env=self.box.env,
@@ -576,34 +615,80 @@ class UpdateLocalTests(unittest.TestCase):
         self.assertEqual(self.box.database.read_bytes(), before)
         self.assertEqual(self.box.installed(), [])
 
-    def test_update_local_links_the_skill_for_both_agents(self):
+    def test_update_local_does_not_install_client_assets(self):
         self.box.migrated_database(REVISIONS)
-        for _ in range(2):  # a rerun replaces the links in place
+        for _ in range(2):
             ran = self.box.run('./update-local.sh')
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
-        for parent in ('.claude/skills', '.agents/skills'):
-            link = self.box.home / parent / 'dream-memory'
-            self.assertTrue(link.is_symlink(), link)
-            self.assertEqual(os.readlink(link), str(self.box.repo / 'skill/dream-memory'))
+        for name in ('.claude/skills/dream-memory', '.agents/skills/dream-memory',
+                     '.claude/hooks/agent-memory-recall.py', '.local/bin/agent-memory-client'):
+            path = self.box.home / name
+            self.assertFalse(path.exists() or path.is_symlink(), path)
 
-    def test_update_local_refuses_a_skill_folder_that_is_not_a_link(self):
+    def test_update_local_preserves_a_separate_skill_folder(self):
         self.box.migrated_database(REVISIONS)
         folder = self.box.home / '.agents/skills/dream-memory'
         folder.mkdir(parents=True)
         (folder / 'SKILL.md').write_text('a local copy\n')
         ran = self.box.run('./update-local.sh')
-        self.assertNotEqual(ran.returncode, 0)
-        self.assertIn('not a link', ran.stderr)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
         self.assertEqual(sorted(p.name for p in folder.iterdir()), ['SKILL.md'], 'the copy is left alone')
-        self.assertEqual(self.box.installed(), [], 'it stops before changing anything')
+        self.assertEqual((folder / 'SKILL.md').read_text(), 'a local copy\n')
 
-    def test_install_links_the_skill_when_given_the_database(self):
-        # The script from before the skill links moved passes --database and has no link step of its own.
+    def test_install_keeps_existing_skill_links_unchanged(self):
         self.box.migrated_database(REVISIONS)
+        links = []
+        for parent in ('.claude/skills', '.agents/skills'):
+            link = self.box.home / parent / 'dream-memory'
+            link.parent.mkdir(parents=True)
+            link.symlink_to(self.box.home / 'independent/skill')
+            links.append(link)
         ran = self.box.install()
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
-        for parent in ('.claude/skills', '.agents/skills'):
-            self.assertEqual(os.readlink(self.box.home / parent / 'dream-memory'), str(self.box.repo / 'skill/dream-memory'))
+        for link in links:
+            self.assertEqual(link.readlink(), self.box.home / 'independent/skill')
+
+    def test_update_local_stops_before_pull_for_each_legacy_client_link(self):
+        for name, source in (
+            ('.local/bin/agent-memory-client', 'service/client.py'),
+            ('.local/bin/agent-memory-update', 'service/client_update.py'),
+            ('.claude/hooks/agent-memory-recall.py', 'hooks/agent-memory-recall.py'),
+            ('.claude/skills/dream-memory', 'skill/dream-memory'),
+            ('.agents/skills/dream-memory', 'skill/dream-memory'),
+        ):
+            with self.subTest(path=name):
+                link = self.box.home / name
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(self.box.repo / source)
+                self.box.events_file.write_text('')
+                ran = self.box.run('./update-local.sh')
+                self.assertNotEqual(ran.returncode, 0)
+                self.assertIn('stopped before pull', ran.stderr)
+                self.assertFalse([e for e in self.box.events() if e.startswith(('git pull', 'cargo', 'binary '))])
+                self.assertEqual(link.readlink(), self.box.repo / source)
+                link.unlink()
+
+    def test_client_separation_check_handles_indirect_links(self):
+        home = self.box.home
+        bridge = home / 'bridge'
+        bridge.symlink_to(self.box.repo)
+        link = home / '.agents/skills/dream-memory'
+        link.parent.mkdir(parents=True)
+        link.symlink_to(bridge / 'skill/dream-memory')
+        with self.assertRaisesRegex(ValueError, 'stopped before pull'):
+            installer.check_client_separation(self.box.repo, home)
+        link.unlink()
+        link.mkdir()
+        (link / 'SKILL.md').symlink_to(bridge / 'skill/dream-memory/SKILL.md')
+        with self.assertRaisesRegex(ValueError, 'stopped before pull'):
+            installer.check_client_separation(self.box.repo, home)
+        (link / 'SKILL.md').unlink()
+        outside = home / 'external-scripts'
+        outside.mkdir()
+        (outside / 'catalog.py').symlink_to(bridge / 'skill/dream-memory/scripts/catalog.py')
+        (link / 'scripts').symlink_to(outside)
+        with self.assertRaisesRegex(ValueError, 'stopped before pull'):
+            installer.check_client_separation(self.box.repo, home)
 
     def test_install_refuses_a_linked_worktree(self):
         self.box.migrated_database(REVISIONS)
@@ -645,8 +730,7 @@ class UpdateLocalTests(unittest.TestCase):
         self.assertFalse([e for e in self.box.events() if '--migrate' in e or e.startswith('binary migrate')])
         self.assertEqual(user_version(self.box.database), 2)
         self.assertTrue(self.box.service_active())
-        self.assertEqual(os.readlink(self.box.home / '.claude/hooks/agent-memory-recall.py'),
-                         str(self.box.repo / 'hooks/agent-memory-recall.py'))
+        self.assertFalse((self.box.home / '.claude/hooks/agent-memory-recall.py').is_symlink())
 
 
 class MachineTokenTests(unittest.TestCase):
@@ -664,7 +748,7 @@ class MachineTokenTests(unittest.TestCase):
         return self.box.run(sys.executable, str(self.box.repo / 'service/machine.py'), *args)
 
     def client(self, file, *args):
-        return self.box.run(str(self.box.home / '.local/bin/agent-memory-client'), '--config', str(file), *args)
+        return self.box.run(sys.executable, str(self.box.repo / 'service/client.py'), '--config', str(file), *args)
 
     def test_add_gives_a_working_recall_observe_token_and_never_prints_it(self):
         ran = self.machine('add', 'laptop', '--url', self.url)
@@ -677,7 +761,7 @@ class MachineTokenTests(unittest.TestCase):
         self.assertEqual(token['capabilities'], ['recall', 'observe'])
         self.assertEqual(token['sha256'], hashlib.sha256(credentials['token'].encode()).hexdigest())
         self.assertEqual(sorted(t['name'] for t in self.box.config()['tokens']),
-                         ['agent-session', 'laptop', 'memory-maintainer'])
+                         ['agent-recall', 'laptop', 'memory-maintainer', 'memory-server-health'])
         self.assertEqual(self.client(file, 'status').returncode, 0)
         listed = self.machine('ls')
         self.assertEqual(listed.stdout.split(), ['laptop', 'recall', 'observe'])
@@ -697,7 +781,8 @@ class MachineTokenTests(unittest.TestCase):
         ran = self.machine('rm', 'laptop')
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
         self.assertFalse(file.exists())
-        self.assertEqual(sorted(t['name'] for t in self.box.config()['tokens']), ['agent-session', 'memory-maintainer'])
+        self.assertEqual(sorted(t['name'] for t in self.box.config()['tokens']),
+                         ['agent-recall', 'memory-maintainer', 'memory-server-health'])
         file.write_text(saved)
         refused = self.client(file, 'status')
         self.assertIn('HTTP 401', refused.stdout + refused.stderr, 'the revoked token is refused')
@@ -706,6 +791,7 @@ class MachineTokenTests(unittest.TestCase):
     def test_refuses_bad_input_and_changes_nothing(self):
         before = (self.config_dir / 'server.toml').read_bytes()
         for args in (('add', 'agent-session', '--url', self.url), ('add', 'memory-maintainer', '--url', self.url),
+                     ('add', 'memory-server-health', '--url', self.url), ('rm', 'memory-server-health'),
                      ('add', 'Bad Name', '--url', self.url), ('add', 'laptop', '--url', 'ftp://x'),
                      ('add', 'laptop', '--url', 'https://user:pw@host:8787'), ('rm', 'agent-session'),
                      ('rm', 'nobody')):

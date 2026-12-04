@@ -328,11 +328,8 @@ async fn recall(
         .unwrap()
         .to_owned();
     let available = !headers
-        .get("x-agent-memory-update-mode")
-        .is_some_and(|v| v == "server")
-        && !headers
-            .get("x-agent-memory-client-release")
-            .is_some_and(|v| v == release.as_str());
+        .get("x-agent-memory-client-release")
+        .is_some_and(|v| v == release.as_str());
     let now = chrono::Utc::now().timestamp();
     let deferred = available
         && headers

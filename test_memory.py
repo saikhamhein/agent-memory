@@ -78,7 +78,8 @@ class StubTests(unittest.TestCase):
         self.assertEqual([e['client'] for e in self.server.recall_entries()], ['session-start', 'session-start'])
         unrelated = self.run_stub('recall', '--query', 'kubernetes ingress yaml').stdout
         self.assertTrue(unrelated.startswith('# Shared agent memory — revision'))  # start view, then the task view
-        self.assertTrue(unrelated.endswith('\n\nNo memory matches "kubernetes ingress yaml".\n'))
+        self.assertIn('\n\nNo memory matches "kubernetes ingress yaml".\n', unrelated)
+        self.assertIn('Update now or Later?', unrelated)
 
     def test_other_commands_name_the_client_and_exit_2(self):
         candidate = self.server.root / 'candidate.json'

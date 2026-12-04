@@ -7,12 +7,11 @@ set -eu
 cd "$(dirname "$0")"
 [ ! -f .git ] || { echo "Run this in the main checkout, not a linked worktree" >&2; exit 1; }
 [ "$(git branch --show-current)" = master ] || { echo "Run this in the master checkout" >&2; exit 1; }
+python3 service/install-user.py --check-client-separation
 before=$(git rev-parse HEAD)
 git pull --ff-only origin master
 # The pull may have replaced this file; the running shell would carry on with the old text.
 [ "$(git rev-parse HEAD)" = "$before" ] || exec ./update-local.sh
 cargo build --release --locked --manifest-path service/Cargo.toml
 python3 service/install-user.py
-mkdir -p "$HOME/.claude/hooks"
-ln -sfn "$PWD/hooks/agent-memory-recall.py" "$HOME/.claude/hooks/agent-memory-recall.py"
 echo "Updated to $(git rev-parse --short HEAD)."

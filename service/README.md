@@ -18,17 +18,17 @@ The Python suites start the release binary on a temporary store through `service
 ```sh
 service/target/release/agent-memory-server init --database PATH   # first install only, after the build, unless the database exists
 python3 service/install-user.py --database PATH   # first install only; later runs read it from server.toml; add --migrate --pin SLUG… once for a v1 database
-ln -sfn "$PWD/hooks/agent-memory-recall.py" ~/.claude/hooks/agent-memory-recall.py
-systemctl --user is-active agent-memory && agent-memory-client status
+systemctl --user is-active agent-memory
+python3 service/client.py --config ~/.config/agent-memory/server-health.json status
 ```
 
-`install-user.py` also links the skill into `~/.claude/skills` and `~/.agents/skills`, and stops before changing anything if a folder that is not a link is in the way. If the checkout has a `sources/latest-catalog.json` and the state directory has none, it copies it across, so the first dream after that move doesn't take every log for new. It refuses to run in a linked worktree, because removing the worktree would break the links.
+`install-user.py` installs only the server and its own health/maintenance credentials. It preserves session client executables, hooks, skills, default `client.json` and existing client tokens, even if they select another server. Its readiness probe uses the checkout CLI with `server-health.json`, not the installed session client. If the checkout has a legacy `sources/latest-catalog.json` and the state directory has none, it copies the discovery metadata across. It refuses linked worktrees.
 
-`update-local.sh` runs these steps after a merge. It never migrates.
+`update-local.sh` runs these server-only steps after a merge. It never migrates a database or adopts a client release. Before pulling, it refuses installed client artifacts linked into the checkout. Preserve those exact installed bytes in a separate immutable directory and repoint their links before editing or pulling the checkout; do not treat this preservation as approval to install a newer client.
 
 ## User-approved updates on client machines
 
-During normal recall, an outdated client receives an operational update notice with the exact release ID. Its agent explains that the release updates the client, recall hook and skill, then asks the local user **Update now or Later?** Silence, previous enrollment and a scheduled task are never approval. No background timer is created. In unattended sessions, report the offer and leave installation unchanged.
+During normal recall, an outdated client receives an operational update notice with the exact release ID. Its agent explains that the release updates the client, recall hook and skill, then asks the local user **Update now or Later?** This applies equally to sessions on the server's computer. Only a matching installed release or an explicit deferral suppresses the notice. Silence, previous enrollment and a scheduled task are never approval. No background timer is created. In unattended sessions, report the offer and leave installation unchanged.
 
 For an initial installation or migration from the old automatic updater, use an up-to-date checkout **only after the local user approves that release**:
 
@@ -44,7 +44,7 @@ Choosing Later leaves software unchanged. Run `agent-memory-update later --relea
 
 Each server build embeds one complete package: the Python client and updater, recall hook, dream-memory skill and catalog script, reflection prompt source, and README. A normal server rollout publishes it at authenticated `GET /v1/client-release`. Protocol **2** deliberately fails validation in the old protocol-1 unattended updater before staging. Existing old timers may continue to report that failure until the user approves migration; approved migration disables the old timer, and no path recreates it. The release ID binds the sorted paths and SHA-256 hashes of every file. Changing even a skill changes the release ID. TLS authenticates the source; hashes identify content and detect corruption, and are not independent signatures.
 
-Enrollment uses the existing `~/.config/agent-memory/client.json` recall credential. It does not need root, SSH, a maintenance token or database access. It rejects server hosts (`server.toml` exists), which continue using `update-local.sh`. Python 3.11+ is required. A systemd user manager is needed only to stop an existing legacy timer during approved migration.
+Enrollment uses the existing `~/.config/agent-memory/client.json` credential. Set up a dedicated recall/observe token with `machine.py add` and place its credential file there, whether the client is local or remote; never substitute the server-health credential, which cannot submit observations. Existing clients keep their credentials. Enrollment does not need root, SSH, a maintenance token or database access, and the presence of `server.toml` makes no difference. Python 3.11+ is required. A systemd user manager is needed only to stop an existing legacy timer during approved migration.
 
 The updater pins the server origin at enrollment, allows HTTPS or literal loopback HTTP, rejects redirects and proxies, caps the response at 2 MiB, and accepts exactly the supported files. It stages a complete generation, checks hashes and Python syntax, and runs the candidate client's `status` and updater's `--help` before atomically switching `current`. Download, validation and smoke-check failures leave the active release unchanged and record an error for later retry. The previous generation is retained. This is not a guarantee against every runtime defect in future software; release tests remain necessary.
 
@@ -54,13 +54,15 @@ Managed links are `~/.local/bin/agent-memory-client`, `~/.local/bin/agent-memory
 
 | Item | Location |
 | --- | --- |
-| Server, client | `~/.local/bin/agent-memory-server`, `~/.local/bin/agent-memory-client` |
+| Server executable | `~/.local/bin/agent-memory-server` |
+| Separately approved client | `~/.local/bin/agent-memory-client` |
 | Server config and token hashes | `~/.config/agent-memory/server.toml` |
-| Session credential, maintenance credential | `~/.config/agent-memory/client.json`, `maintainer.json` (mode 0600) |
+| Server health and maintenance credentials | `~/.config/agent-memory/server-health.json`, `maintainer.json` (mode 0600) |
+| Independently configured session credential | `~/.config/agent-memory/client.json` (mode 0600) |
 | User unit | `~/.config/systemd/user/agent-memory.service` |
 | Mirror | `<database dir>/mnt/shared-agent-memory/` |
 
-Each token has an explicit list of capabilities: `recall`, `observe`, `review` and `promote`. The session token (`agent-session`, in `client.json`) has `recall` and `observe`; it is what the hook, the loaders and the client use by default. The maintenance token (`memory-maintainer`, in `maintainer.json`) has all four; only the dream uses it. Reads of the live store need `recall`. Version history and a dream's output store need `review`. Writes to the live store need `promote`. To keep the service running after logout, run `loginctl enable-linger "$USER"`.
+Each token has explicit capabilities: `recall`, `observe`, `review` and `promote`. Session tokens in `client.json` normally have `recall` and `observe`; the hook and client use that selected server. The dedicated `memory-server-health` token has only `recall`. The maintenance token in `maintainer.json` has all four; dreams explicitly select it, including status and recall-log probes. Reads of the live store need `recall`. Version history and dream outputs need `review`; live writes need `promote`. To keep the service running after logout, run `loginctl enable-linger "$USER"`.
 
 ## Client
 
@@ -108,7 +110,7 @@ Every `/v1` route needs `Authorization: Bearer TOKEN`. `/healthz` is unauthentic
 
 "read" means `recall` for the live store and `review` for any other store; "write" means `promote` for the live store and `review` for any other store.
 
-Clients report their generation using `X-Agent-Memory-Client-Release`; server hosts use `X-Agent-Memory-Update-Mode: server`. The old protocol-1 enrollment header does not suppress consent notices. Deferral headers `X-Agent-Memory-Deferred-Release` and `X-Agent-Memory-Defer-Until` name the current release and a UNIX expiry at most 12 hours ahead. These headers control the client's own notices, not capabilities or approval. A notice is appended only if the response still fits 9,500 characters and never displaces recalled evidence.
+Clients report their generation using `X-Agent-Memory-Client-Release`. Legacy host-mode and protocol-1 enrollment headers do not suppress consent notices. Deferral headers `X-Agent-Memory-Deferred-Release` and `X-Agent-Memory-Defer-Until` name the current release and a UNIX expiry at most 12 hours ahead. These headers control the client's own notices, not capabilities or approval. A notice is appended only if the response still fits 9,500 characters and never displaces recalled evidence. An unknown installed release is offered an update regardless of physical location.
 
 Errors:
 - 400: invalid input.
