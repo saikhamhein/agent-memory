@@ -323,15 +323,31 @@ async fn recall(
     let client = if r.client.is_empty() { token } else { r.client };
     let log = app.config.recall_log();
     let mirror_dir = mirror::dir(&app.config.mount_dir()).display().to_string();
-    let managed = headers
-        .get("x-agent-memory-update-protocol")
-        .is_some_and(|v| v == "1");
-    let release = client_release::bundle()?["release"].clone();
+    let release = client_release::bundle()?["release"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let available = !headers
+        .get("x-agent-memory-update-mode")
+        .is_some_and(|v| v == "server")
+        && !headers
+            .get("x-agent-memory-client-release")
+            .is_some_and(|v| v == release.as_str());
+    let now = chrono::Utc::now().timestamp();
+    let deferred = available
+        && headers
+            .get("x-agent-memory-deferred-release")
+            .is_some_and(|v| v == release.as_str())
+        && headers
+            .get("x-agent-memory-defer-until")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<i64>().ok())
+            .is_some_and(|until| until > now && until <= now.saturating_add(12 * 60 * 60));
     app.json(move |s| {
         let (revision, memories) = s.live_memories()?;
         let mut result = recall::recall(&memories, revision, &mirror_dir, &request);
-        if !managed {
-            client_release::append_enrollment_notice(&mut result.text);
+        if available && !deferred {
+            client_release::append_approval_notice(&mut result.text, &release);
         }
         log_recall(&log, &client, &request, revision, &result);
         Ok(json!({
@@ -340,8 +356,8 @@ async fn recall(
             "pinned": result.pinned,
             "returned": result.returned,
             "text": result.text,
-            "client_update": {"protocol": 1, "release": release, "enrollment_required": !managed,
-                "enrollment_command": "python3 service/client_update.py enroll"},
+            "client_update": {"protocol": 2, "release": release, "approval_required": true,
+                "available": available, "deferred": deferred},
         }))
     })
     .await

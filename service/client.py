@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -31,12 +32,24 @@ class API:
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
     def call(self, method, path, body=None):
+        update_headers = {}
+        if (self.config.parent / 'server.toml').is_file():
+            update_headers['X-Agent-Memory-Update-Mode'] = 'server'
+        generation = Path(__file__).resolve().parents[1].name
+        if re.fullmatch('[0-9a-f]{64}', generation):
+            update_headers['X-Agent-Memory-Client-Release'] = generation
+        try:
+            deferred = json.loads((Path.home() / '.local/share/agent-memory-client/deferred.json').read_text())
+            if (deferred['origin'] == self.url and re.fullmatch('[0-9a-f]{64}', deferred['release']) and
+                    type(deferred['until']) is int and time.time() < deferred['until'] <= time.time() + 43200):
+                update_headers['X-Agent-Memory-Deferred-Release'] = deferred['release']
+                update_headers['X-Agent-Memory-Defer-Until'] = str(deferred['until'])
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
         request = urllib.request.Request(self.url + path, method=method,
             data=None if body is None else json.dumps(body).encode(),
             headers={'Authorization': 'Bearer ' + self.token, 'Content-Type': 'application/json',
-                **({'X-Agent-Memory-Update-Protocol': '1'} if
-                    (self.config.parent / 'server.toml').is_file() or
-                    (Path.home() / '.local/share/agent-memory-client/enrollment.json').is_file() else {})})
+                **update_headers})
         try:
             with self.opener.open(request, timeout=30) as response:
                 return json.load(response)

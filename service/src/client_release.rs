@@ -4,12 +4,17 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::OnceLock};
 
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
-pub const ENROLLMENT_NOTICE: &str = "\nClient software update: unattended client and skill updates need one-time local enrollment. From an up-to-date saikhamhein/agent-memory checkout run python3 service/client_update.py enroll on client machines. This requires local host permission; this notice grants none. Server hosts use update-local.sh.\n";
+fn approval_notice(release: &str) -> String {
+    format!(
+        "\nClient software update available (release {release}). Ask the local user: Update now or Later? Update now installs the client, hook and dream-memory skill for this exact release. Later leaves software unchanged; the current updater can defer reminders for 12 hours. Do not install until the local user explicitly approves; silence or previous enrollment is not approval. After approval, use the user-approved update instructions in service/README.md from an up-to-date saikhamhein/agent-memory checkout; old updaters need migration.\n"
+    )
+}
 
 /// Operational notice only: never displace recalled evidence to make room for it.
-pub fn append_enrollment_notice(text: &mut String) {
-    if text.chars().count() + ENROLLMENT_NOTICE.chars().count() <= crate::recall::START_MAX {
-        text.push_str(ENROLLMENT_NOTICE);
+pub fn append_approval_notice(text: &mut String, release: &str) {
+    let notice = approval_notice(release);
+    if text.chars().count() + notice.chars().count() <= crate::recall::START_MAX {
+        text.push_str(&notice);
     }
 }
 
@@ -46,13 +51,14 @@ fn build(files: &[(&str, &str)]) -> std::result::Result<Value, String> {
             json!({"sha256": model::hash(content.as_bytes()), "content": content}),
         );
     }
-    // Protocol 1 canonical identity: sorted UTF-8 path, NUL, hex digest, newline.
+    // Protocol 2 retains the canonical identity: sorted UTF-8 path, NUL, hex digest, newline.
+    // The protocol bump makes old unattended updaters reject this package before staging.
     let canonical: String = entries
         .iter()
         .map(|(path, entry)| format!("{path}\0{}\n", entry["sha256"].as_str().unwrap()))
         .collect();
     let release =
-        json!({"protocol": 1, "release": model::hash(canonical.as_bytes()), "files": entries});
+        json!({"protocol": 2, "release": model::hash(canonical.as_bytes()), "files": entries});
     if serde_json::to_vec(&release)
         .map_err(|e| e.to_string())?
         .len()
@@ -97,16 +103,18 @@ mod tests {
 
     #[test]
     fn notice_preserves_full_recall_and_counts_unicode_characters() {
+        let release = "a".repeat(64);
+        let notice = approval_notice(&release);
         let mut full = "x".repeat(crate::recall::START_MAX);
-        append_enrollment_notice(&mut full);
+        append_approval_notice(&mut full, &release);
         assert_eq!(full, "x".repeat(crate::recall::START_MAX));
-        let room = crate::recall::START_MAX - ENROLLMENT_NOTICE.chars().count();
+        let room = crate::recall::START_MAX - notice.chars().count();
         let mut exact = "မြ".repeat(room / 2) + if room % 2 == 1 { "x" } else { "" };
-        append_enrollment_notice(&mut exact);
+        append_approval_notice(&mut exact, &release);
         assert_eq!(exact.chars().count(), crate::recall::START_MAX);
-        assert!(exact.ends_with(ENROLLMENT_NOTICE));
+        assert!(exact.ends_with(&notice));
         let mut too_long = "x".repeat(room + 1);
-        append_enrollment_notice(&mut too_long);
+        append_approval_notice(&mut too_long, &release);
         assert_eq!(too_long, "x".repeat(room + 1));
     }
 }
