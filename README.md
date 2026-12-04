@@ -95,6 +95,8 @@ agent-memory-client status
 
 To update later, run `./update-local.sh` in the checkout. It pulls `master`, rebuilds and reinstalls.
 
+Remote Linux clients can enroll once with `python3 service/client_update.py enroll` from an up-to-date checkout. A systemd user timer then installs complete client, hook and skill releases from the configured server without repeated agent approvals. Existing clients receive an enrollment notice through recall when space permits; initial installation still requires the local host's permission. See [automatic client updates](service/README.md#automatic-updates-on-client-machines) for requirements, recovery and limits.
+
 ## Connect the agents
 
 Claude Code: link the hook, then register it in `~/.claude/settings.json`.

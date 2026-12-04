@@ -18,6 +18,7 @@ CONFIG = Path.home() / '.config/agent-memory'
 LOG = Path.home() / '.cache/agent-memory/recall-log.jsonl'
 START_MAX = 9500  # recall.rs START_MAX: Claude Code shows only a preview above 10,000 characters
 sys.path.insert(0, str(CLIENT.parent))
+sys.dont_write_bytecode = True  # Managed release generations contain only verified package files.
 try:
     from client import canonical_root  # the main checkout for a worktree, so the log names the project
 except Exception:  # without the client, from_service fails too; log cwd

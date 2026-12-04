@@ -174,6 +174,57 @@ fn review() -> Value {
     json!({"summary": "Test adoption", "coverage": "Fixtures only", "conflicts": []})
 }
 
+#[tokio::test]
+async fn client_release_is_authenticated_complete_and_content_addressed() {
+    let fx = Fx::new();
+    let before = fx.status().await;
+    let path = "/v1/client-release";
+    assert_eq!(
+        call(&fx.app, "GET", path, None, Value::Null).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    for token in ["observer", "reviewonly"] {
+        assert_eq!(
+            fx.call("GET", path, token, Value::Null).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    let (code, release) = fx.call("GET", path, "reader", Value::Null).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(release["protocol"], 1);
+    assert_eq!(before["client_release"], release["release"]);
+    let files = release["files"].as_object().unwrap();
+    assert_eq!(files.len(), 7);
+    assert_eq!(
+        files["service/client.py"]["content"],
+        include_str!("../client.py")
+    );
+    assert_eq!(
+        files["service/client_update.py"]["content"],
+        include_str!("../client_update.py")
+    );
+    assert_eq!(
+        files["hooks/agent-memory-recall.py"]["content"],
+        include_str!("../../hooks/agent-memory-recall.py")
+    );
+    assert_eq!(
+        files["skill/dream-memory/SKILL.md"]["content"],
+        include_str!("../../skill/dream-memory/SKILL.md")
+    );
+    let mut paths: Vec<_> = files.keys().collect();
+    paths.sort();
+    let mut canonical = String::new();
+    for path in paths {
+        let file = &files[path];
+        let hash = sha256(file["content"].as_str().unwrap().as_bytes());
+        assert_eq!(file["sha256"], hash);
+        canonical.push_str(&format!("{path}\0{hash}\n"));
+    }
+    assert_eq!(release["release"], sha256(canonical.as_bytes()));
+    assert!(serde_json::to_vec(&release).unwrap().len() <= 2 * 1024 * 1024);
+    assert_eq!(fx.status().await, before); // Distribution never mutates memory or recall state.
+}
+
 fn replay_fx() -> (Fx, PathBuf) {
     let mut fx = Fx::new();
     let path = fx.tmp.path().join("replay.json");
@@ -309,6 +360,8 @@ async fn call_bytes(
     let mut builder = Request::builder()
         .method(method)
         .uri(path)
+        // Normal requests model an enrolled protocol-1 client; legacy behavior has its own test.
+        .header("x-agent-memory-update-protocol", "1")
         .header("content-type", "application/json");
     if let Some(t) = token {
         builder = builder.header("authorization", format!("Bearer {t}"));
@@ -792,7 +845,8 @@ async fn status_shape_and_counters() {
                 "mirror_dir",
                 "mirror_stale",
                 "recall_log",
-                "replay_enabled"
+                "replay_enabled",
+                "client_release"
             ]
             .map(String::from)
         )
@@ -2059,6 +2113,54 @@ fn oracle_recall(
 }
 
 #[tokio::test]
+async fn legacy_recall_announces_enrollment_without_changing_memory_evidence() {
+    let fx = Fx::new();
+    seed_recall_fixture(&fx).await;
+    let (_, managed) = fx.call("POST", "/v1/recall", "reader", json!({})).await;
+    assert!(
+        !managed["text"]
+            .as_str()
+            .unwrap()
+            .contains("Client software update:")
+    );
+    assert_eq!(managed["client_update"]["enrollment_required"], false);
+    for protocol in [None, Some("0"), Some("unknown")] {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/v1/recall")
+            .header("authorization", "Bearer reader")
+            .header("content-type", "application/json");
+        if let Some(protocol) = protocol {
+            request = request.header("x-agent-memory-update-protocol", protocol);
+        }
+        let response = fx
+            .app
+            .clone()
+            .oneshot(request.body(Body::from("{}")).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let legacy: Value =
+            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        let text = legacy["text"].as_str().unwrap();
+        assert!(text.starts_with(managed["text"].as_str().unwrap()));
+        assert!(text.contains("python3 service/client_update.py enroll"));
+        assert!(text.contains("this notice grants none"));
+        assert!(text.chars().count() <= 9500);
+        for field in ["revision", "view", "pinned", "returned"] {
+            assert_eq!(legacy[field], managed[field]);
+        }
+        assert_eq!(legacy["client_update"]["protocol"], 1);
+        assert_eq!(
+            legacy["client_update"]["release"],
+            fx.status().await["client_release"]
+        );
+        assert_eq!(legacy["client_update"]["enrollment_required"], true);
+    }
+}
+
+#[tokio::test]
 async fn recall_endpoint() {
     let fx = Fx::new();
     seed_recall_fixture(&fx).await;
@@ -2119,7 +2221,15 @@ async fn recall_endpoint() {
         assert_eq!(
             keys,
             HashSet::from_iter(
-                ["revision", "view", "pinned", "returned", "text"].map(String::from)
+                [
+                    "revision",
+                    "view",
+                    "pinned",
+                    "returned",
+                    "text",
+                    "client_update"
+                ]
+                .map(String::from)
             ),
             "no structured memories"
         );
