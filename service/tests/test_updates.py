@@ -340,6 +340,18 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual((hook.returncode, hook.stdout), (0, ''), hook.stderr)
             current.write_text('releases/' + newer['release'])
 
+            # An earlier release's launcher template is still managed, and the update rewrites it.
+            stub = self.home / '.claude/hooks/agent-memory-recall.py'
+            stub.write_text('# ' + updater.MANAGED + ': an earlier template\n')
+            with patch.object(updater, 'fetch', return_value=newer):
+                updater.update(self.home, newer['release'])
+            self.assertIn('runpy', stub.read_text())
+            stub.write_text('custom')
+            with patch.object(updater, 'fetch', return_value=newer):
+                with self.assertRaisesRegex(ValueError, 'changed locally'):
+                    updater.update(self.home, newer['release'])
+            updater.place(stub, links[stub])
+
             (skill / 'SKILL.md').write_text('edited')
             with patch.object(updater, 'fetch', return_value=newer):
                 with self.assertRaisesRegex(ValueError, 'changed locally'):

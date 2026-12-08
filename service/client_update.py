@@ -173,16 +173,22 @@ def generation(target):
     return current.parent, target.relative_to(current)
 
 
+MANAGED = 'Managed by agent-memory-update'
+
+
 def launcher(path, target):
-    """The fixed text of a Windows launcher; it follows `current` like the POSIX symlinks do."""
+    """The text of a Windows launcher; it follows `current` like the POSIX symlinks do.
+
+    Launchers carry MANAGED rather than being compared byte for byte: each release writes its own
+    template, and a later release must still recognize an earlier one's launchers."""
     root, relative = generation(target)
     if path.suffix == '.cmd':
-        return ('@echo off\r\nsetlocal\r\n'
+        return (f'@echo off\r\nrem {MANAGED}: runs the current release.\r\nsetlocal\r\n'
                 f'set /p AGENT_MEMORY_GENERATION=<"{root / "current"}"\r\n'
                 f'python -I "{root}\\%AGENT_MEMORY_GENERATION%\\{relative}" %*\r\n'
                 'exit /b %ERRORLEVEL%\r\n')
     return ('#!/usr/bin/env python3\n'
-            '"""Managed by agent-memory-update: runs the current release\'s copy of this file."""\n'
+            f'"""{MANAGED}: runs the current release\'s copy of this file."""\n'
             'from pathlib import Path\nimport re\nimport runpy\nimport sys\n\n'
             f'root = Path({str(root)!r})\n'
             'try:\n'
@@ -253,7 +259,7 @@ def check_links(links):
             if path.is_symlink():
                 unchanged = False
             elif path.suffix in ('.cmd', '.py'):
-                unchanged = path.is_file() and path.read_bytes().decode(errors='replace') == launcher(path, target)
+                unchanged = path.is_file() and MANAGED in path.read_bytes().decode(errors='replace')
             else:
                 root, relative = generation(target)
                 release = installed(root)
@@ -403,6 +409,10 @@ def update(home, approved_release=None):
         if before:
             set_pointer(root, 'previous', before)
         set_pointer(root, 'current', release)
+    if WINDOWS:  # Rewrite launchers from this updater's template; they need not match the earlier one.
+        for path, target in links.items():
+            if path.suffix in ('.cmd', '.py'):
+                place(path, target)
     atomic_file(root / 'enrollment.json', json.dumps({'protocol': 2, 'origin': enrollment['origin']}) + '\n')
     return receipt(root, release, before)
 
