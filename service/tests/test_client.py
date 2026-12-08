@@ -250,7 +250,7 @@ class ClientTests(unittest.TestCase):
         self.addCleanup(sys.path.remove, str(SERVICE))
         from client import posix_path
         for given, sent in (('C:\\', '/c'), ('d:/Work/App/', '/d/Work/App'), (r'C:\a/b\c', '/c/a/b/c'),
-                            ('/home/me/app', '/home/me/app'), ('C:relative', 'C:relative')):
+                            ('/work/app', '/work/app'), ('C:relative', 'C:relative')):
             self.assertEqual(posix_path(given), sent, given)
 
     def test_recall_canonicalizes_worktrees_and_has_no_project_id(self):
