@@ -85,14 +85,18 @@ def canonical_root(path):
 
 
 def posix_path(path):
-    """A Windows path as the server's absolute POSIX form: C:\\work\\app -> /c/work/app.
+    """A Windows path as the server's absolute POSIX form: C:\\Work\\App -> /c/work/app.
 
-    Project paths are logical names on the server, which accepts only absolute POSIX paths."""
-    found = re.match(r'^([A-Za-z]):[\\/](.*)$', path)
-    if found:
-        rest = found.group(2).replace('\\', '/').strip('/')
-        return '/' + found.group(1).lower() + ('/' + rest if rest else '')
-    return path
+    Project paths are logical names on the server, which accepts only absolute POSIX paths. Windows
+    paths are case-insensitive, so they are lowercased; a UNC path \\\\host\\share\\app -> /unc/host/share/app."""
+    path = re.sub(r'^\\\\\?\\(UNC\\)?', lambda m: '\\\\' if m.group(1) else '', path)  # \\?\ long-path prefix
+    drive = re.match(r'^([A-Za-z]):[\\/](.*)$', path)
+    unc = re.match(r'^\\\\([^\\/]+[\\/].*)$', path)  # Backslashes only: //x is a valid POSIX path.
+    if not drive and not unc:
+        return path
+    head, rest = (drive.group(1), drive.group(2)) if drive else ('unc', unc.group(1))
+    rest = '/'.join(part for part in re.split(r'[\\/]', rest) if part)
+    return ('/' + head + ('/' + rest if rest else '')).lower()
 
 
 def remote_key(path):

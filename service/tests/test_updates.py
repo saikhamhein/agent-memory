@@ -280,10 +280,12 @@ class UpdateTests(unittest.TestCase):
 
     def test_windows_layout_uses_pointer_files_launchers_and_skill_copies(self):
         # Windows users cannot create symlinks; the same flow runs with files there.
-        with patch.object(updater, 'WINDOWS', True):
+        # This host has no cmd.exe to run the launchers; enrollment must still try them on Windows.
+        with patch.object(updater, 'WINDOWS', True), patch.object(updater, 'smoke_launchers') as launched:
             root, links = updater.locations(self.home)
             self.assertIn(self.home / '.local/bin/agent-memory-client.cmd', links)
             first = self.enroll()['installed']
+            launched.assert_called_once_with(links, self.config)
             current = root / 'current'
             self.assertFalse(current.is_symlink())
             self.assertEqual(current.read_text(), 'releases/' + first)
@@ -310,6 +312,34 @@ class UpdateTests(unittest.TestCase):
             self.assertIn('Windows copy refresh', (skill / 'SKILL.md').read_text())
             self.assertFalse(list(skill.parent.glob('.dream-memory.*')))
             updater.check_links(links)
+
+            # A copy that fails midway is put back, so copies keep matching `current`.
+            third = bundle()
+            third['files']['skill/dream-memory/SKILL.md']['content'] += '\nnever installed\n'
+            third = rehash(third)
+            copies = [0]
+            real_copy = updater.shutil.copytree
+
+            def copy_failing_second(*args, **kwargs):
+                copies[0] += 1
+                if copies[0] == 2:
+                    raise OSError('file in use')
+                return real_copy(*args, **kwargs)
+            with patch.object(updater, 'fetch', return_value=third), \
+                    patch.object(updater.shutil, 'copytree', side_effect=copy_failing_second):
+                with self.assertRaises(OSError):
+                    updater.update(self.home, third['release'])
+            self.assertEqual(updater.installed(root), newer['release'])
+            updater.check_links(links)
+            self.assertNotIn('never installed', (skill / 'SKILL.md').read_text())
+
+            # A damaged pointer makes the hook stub exit quietly instead of running another file.
+            current.write_text('../../elsewhere.py')
+            hook = subprocess.run([sys.executable, '-I', str(self.home / '.claude/hooks/agent-memory-recall.py')],
+                input='{}', capture_output=True, text=True, env=self.env, timeout=20)
+            self.assertEqual((hook.returncode, hook.stdout), (0, ''), hook.stderr)
+            current.write_text('releases/' + newer['release'])
+
             (skill / 'SKILL.md').write_text('edited')
             with patch.object(updater, 'fetch', return_value=newer):
                 with self.assertRaisesRegex(ValueError, 'changed locally'):

@@ -183,11 +183,13 @@ def launcher(path, target):
                 'exit /b %ERRORLEVEL%\r\n')
     return ('#!/usr/bin/env python3\n'
             '"""Managed by agent-memory-update: runs the current release\'s copy of this file."""\n'
-            'from pathlib import Path\nimport runpy\nimport sys\n\n'
+            'from pathlib import Path\nimport re\nimport runpy\nimport sys\n\n'
             f'root = Path({str(root)!r})\n'
             'try:\n'
             "    generation = (root / 'current').read_text(encoding='utf-8').strip()\n"
             'except OSError:\n'
+            "    generation = ''\n"
+            "if not re.fullmatch('releases/[0-9a-f]{64}', generation):\n"
             '    sys.exit(0)  # Like the hook itself, never fail the session.\n'
             f'sys.argv[0] = str(root / generation / {relative.as_posix()!r})\n'
             "runpy.run_path(sys.argv[0], run_name='__main__')\n")
@@ -199,8 +201,10 @@ def files_of(path):
             if file.is_file() and '__pycache__' not in file.parts}
 
 
-def place(path, target):
-    """Point a managed path at its target: a symlink, or on Windows a launcher or a skill copy."""
+def place(path, target, release=None):
+    """Point a managed path at its target: a symlink, or on Windows a launcher or a skill copy.
+
+    A copy comes from `release`, by default the installed one."""
     if not WINDOWS:
         atomic_link(path, target)
         return
@@ -213,11 +217,27 @@ def place(path, target):
     retired = path.with_name('.' + path.name + '.old')
     for leftover in (staged, retired):
         shutil.rmtree(leftover, ignore_errors=True)
-    shutil.copytree(root / 'releases' / installed(root) / relative, staged)
+    shutil.copytree(root / 'releases' / (release or installed(root)) / relative, staged)
     if path.exists():
         path.rename(retired)
     staged.rename(path)
     shutil.rmtree(retired, ignore_errors=True)
+
+
+def refresh_copies(links, release):
+    for path, target in links.items():
+        if path.suffix not in ('.cmd', '.py'):
+            place(path, target, release)
+
+
+def smoke_launchers(links, config):
+    """Run the installed Windows launchers: they use `python` from PATH, not this interpreter."""
+    for path in links:
+        if path.suffix == '.cmd':
+            command = ['--config', str(config), 'status'] if path.stem == 'agent-memory-client' else ['--help']
+            result = subprocess.run(['cmd', '/c', str(path), *command], capture_output=True, timeout=40)
+            if result.returncode:
+                raise ValueError('Launcher failed; is Python 3.11+ on PATH as `python`? ' + str(path))
 
 
 def remove(path):
@@ -344,6 +364,8 @@ def enroll(home, approved_release=None):
                     path.rename(saved)
                 changed.append((path, saved))
                 place(path, target)
+            if WINDOWS:
+                smoke_launchers(links, config)
             atomic_file(enrollment, json.dumps({'protocol': 2, 'origin': origin}) + '\n')
         except Exception:
             for path, saved in reversed(changed):
@@ -372,13 +394,15 @@ def update(home, approved_release=None):
     release = stage(root, bundle, config)
     stop_legacy_timer(home)
     if release != before:
+        if WINDOWS:  # Copies do not follow `current` by themselves; launchers do.
+            try:
+                refresh_copies(links, release)
+            except Exception:
+                refresh_copies(links, before)  # Keep copies matching `current`, or check_links fails later.
+                raise
         if before:
             set_pointer(root, 'previous', before)
         set_pointer(root, 'current', release)
-        if WINDOWS:  # Copies do not follow `current` by themselves; launchers do.
-            for path, target in links.items():
-                if path.suffix not in ('.cmd', '.py'):
-                    place(path, target)
     atomic_file(root / 'enrollment.json', json.dumps({'protocol': 2, 'origin': enrollment['origin']}) + '\n')
     return receipt(root, release, before)
 
@@ -416,12 +440,20 @@ def lock(handle):
     if fcntl:
         fcntl.flock(handle, fcntl.LOCK_EX)
         return
+    handle.seek(0)
     while True:
         try:
             msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
             return
         except OSError:
             time.sleep(0.2)
+
+
+def unlock(handle):
+    if fcntl:
+        return  # Closing the file releases a flock.
+    handle.seek(0)
+    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)  # The CRT requires unlocking before close.
 
 
 def main():
@@ -444,21 +476,24 @@ def main():
     with (root / 'update.lock').open('a') as handle:
         lock(handle)
         try:
-            if args.command == 'enroll':
-                result = enroll(home, args.approved_release)
-            elif args.command == 'apply':
-                result = update(home, args.approved_release)
-            elif args.command == 'later':
-                result = later(home, args.release)
-            else:
-                result = check(home)  # Legacy timer's run command is now strictly check-only.
-        except Exception as error:
-            # Record the error class, not exception text which could include a URL credential.
-            atomic_file(root / 'status.json', json.dumps({'installed': installed(root),
-                'checked_at': int(time.time()), 'error': type(error).__name__}) + '\n')
-            print('Update failed: ' + str(error), file=sys.stderr)
-            raise SystemExit(1) from None
-        print(json.dumps(result))
+            try:
+                if args.command == 'enroll':
+                    result = enroll(home, args.approved_release)
+                elif args.command == 'apply':
+                    result = update(home, args.approved_release)
+                elif args.command == 'later':
+                    result = later(home, args.release)
+                else:
+                    result = check(home)  # Legacy timer's run command is now strictly check-only.
+            except Exception as error:
+                # Record the error class, not exception text which could include a URL credential.
+                atomic_file(root / 'status.json', json.dumps({'installed': installed(root),
+                    'checked_at': int(time.time()), 'error': type(error).__name__}) + '\n')
+                print('Update failed: ' + str(error), file=sys.stderr)
+                raise SystemExit(1) from None
+            print(json.dumps(result))
+        finally:
+            unlock(handle)
 
 
 if __name__ == '__main__':
