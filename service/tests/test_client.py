@@ -239,6 +239,22 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(project(str(plain)), project_path(plain, '')[:-len('/.md')])
         self.assertEqual(project(str(local)), project_path(local, '')[:-len('/.md')])
 
+    def test_a_windows_drive_path_is_sent_in_posix_form(self):
+        _, env = self.server.home()
+        self.server.seed('/projects/c/work/app/rule.md', 'Windows rule', 'Windows project rule text.')
+        result = self.server.client('recall', '--project', r'C:\work\app', role=None, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Windows project rule text.', result.stdout)
+        self.assertEqual(self.server.recall_entries()[-1]['project'], '/c/work/app')
+        sys.path.insert(0, str(SERVICE))
+        self.addCleanup(sys.path.remove, str(SERVICE))
+        from client import posix_path
+        for given, sent in (('C:\\', '/c'), ('d:/Work/App/', '/d/work/app'), (r'C:\a/b\c', '/c/a/b/c'),
+                            (r'c:\Work\APP', '/c/work/app'), (r'\\Host\Share\App', '/unc/host/share/app'),
+                            (r'\\?\C:\Work\App', '/c/work/app'), (r'\\?\UNC\host\share\x', '/unc/host/share/x'),
+                            ('/work/App', '/work/App'), ('//work/app', '//work/app'), ('C:relative', 'C:relative')):
+            self.assertEqual(posix_path(given), sent, given)
+
     def test_recall_canonicalizes_worktrees_and_has_no_project_id(self):
         _, env = self.server.home()
         repo, worktree = repo_with_worktree(self.server.root, env)

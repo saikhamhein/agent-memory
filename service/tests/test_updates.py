@@ -278,5 +278,86 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(set((self.root / 'releases').iterdir()), generations)
 
 
+    def test_windows_layout_uses_pointer_files_launchers_and_skill_copies(self):
+        # Windows users cannot create symlinks; the same flow runs with files there.
+        # This host has no cmd.exe to run the launchers; enrollment must still try them on Windows.
+        with patch.object(updater, 'WINDOWS', True), patch.object(updater, 'smoke_launchers') as launched:
+            root, links = updater.locations(self.home)
+            self.assertIn(self.home / '.local/bin/agent-memory-client.cmd', links)
+            first = self.enroll()['installed']
+            launched.assert_called_once_with(links, self.config)
+            current = root / 'current'
+            self.assertFalse(current.is_symlink())
+            self.assertEqual(current.read_text(), 'releases/' + first)
+            self.assertFalse([path for path in links if path.is_symlink()])
+            updater.check_links(links)
+            skill = self.home / '.claude/skills/dream-memory'
+            self.assertEqual((skill / 'SKILL.md').read_text(),
+                             bundle()['files']['skill/dream-memory/SKILL.md']['content'])
+            command = (self.home / '.local/bin/agent-memory-client.cmd').read_text()
+            self.assertIn(str(current), command)
+            self.assertNotIn(first, command)  # Launchers follow `current`; updates need not rewrite them.
+            hook = subprocess.run([sys.executable, '-I', str(self.home / '.claude/hooks/agent-memory-recall.py')],
+                input=json.dumps({'cwd': str(self.home), 'source': 'startup'}), capture_output=True,
+                text=True, env=self.env, timeout=20)
+            self.assertEqual(hook.returncode, 0, hook.stderr)
+            self.assertIn('Shared agent memory', hook.stdout)
+
+            newer = bundle()
+            newer['files']['skill/dream-memory/SKILL.md']['content'] += '\nWindows copy refresh\n'
+            newer = rehash(newer)
+            with patch.object(updater, 'fetch', return_value=newer):
+                self.assertEqual(updater.update(self.home, newer['release'])['installed'], newer['release'])
+            self.assertEqual(updater.previous_release(root), first)
+            self.assertIn('Windows copy refresh', (skill / 'SKILL.md').read_text())
+            self.assertFalse(list(skill.parent.glob('.dream-memory.*')))
+            updater.check_links(links)
+
+            # A copy that fails midway is put back, so copies keep matching `current`.
+            third = bundle()
+            third['files']['skill/dream-memory/SKILL.md']['content'] += '\nnever installed\n'
+            third = rehash(third)
+            copies = [0]
+            real_copy = updater.shutil.copytree
+
+            def copy_failing_second(*args, **kwargs):
+                copies[0] += 1
+                if copies[0] == 2:
+                    raise OSError('file in use')
+                return real_copy(*args, **kwargs)
+            with patch.object(updater, 'fetch', return_value=third), \
+                    patch.object(updater.shutil, 'copytree', side_effect=copy_failing_second):
+                with self.assertRaises(OSError):
+                    updater.update(self.home, third['release'])
+            self.assertEqual(updater.installed(root), newer['release'])
+            updater.check_links(links)
+            self.assertNotIn('never installed', (skill / 'SKILL.md').read_text())
+
+            # A damaged pointer makes the hook stub exit quietly instead of running another file.
+            current.write_text('../../elsewhere.py')
+            hook = subprocess.run([sys.executable, '-I', str(self.home / '.claude/hooks/agent-memory-recall.py')],
+                input='{}', capture_output=True, text=True, env=self.env, timeout=20)
+            self.assertEqual((hook.returncode, hook.stdout), (0, ''), hook.stderr)
+            current.write_text('releases/' + newer['release'])
+
+            # An earlier release's launcher template is still managed, and the update rewrites it.
+            stub = self.home / '.claude/hooks/agent-memory-recall.py'
+            stub.write_text('# ' + updater.MANAGED + ': an earlier template\n')
+            with patch.object(updater, 'fetch', return_value=newer):
+                updater.update(self.home, newer['release'])
+            self.assertIn('runpy', stub.read_text())
+            stub.write_text('custom')
+            with patch.object(updater, 'fetch', return_value=newer):
+                with self.assertRaisesRegex(ValueError, 'changed locally'):
+                    updater.update(self.home, newer['release'])
+            updater.place(stub, links[stub])
+
+            (skill / 'SKILL.md').write_text('edited')
+            with patch.object(updater, 'fetch', return_value=newer):
+                with self.assertRaisesRegex(ValueError, 'changed locally'):
+                    updater.update(self.home, newer['release'])
+            self.assertEqual(updater.installed(root), newer['release'])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -63,7 +63,8 @@ Tentative and expired memories are never recalled. If the service is down, the h
 
 ## Requirements
 
-- Linux with systemd user services. The installer uses `systemctl --user`; macOS and Windows are untested.
+- Server: Linux with systemd user services. The installer uses `systemctl --user`.
+- Client: Linux or Windows (see [Windows clients](service/README.md#windows-clients)); macOS is untested.
 - Rust 1.85 or later, Python 3.11 or later.
 - `~/.local/bin` on `PATH`.
 
@@ -115,6 +116,8 @@ After an approved client enrollment creates the stable installed hook path, regi
   }
 }
 ```
+
+On Windows, use `python` and the absolute path, as in `python -I C:/Users/NAME/.claude/hooks/agent-memory-recall.py`.
 
 The hook skips resumed sessions, whose transcript already holds the view, and logs every run to `~/.cache/agent-memory/recall-log.jsonl`.
 
