@@ -278,5 +278,44 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(set((self.root / 'releases').iterdir()), generations)
 
 
+    def test_windows_layout_uses_pointer_files_launchers_and_skill_copies(self):
+        # Windows users cannot create symlinks; the same flow runs with files there.
+        with patch.object(updater, 'WINDOWS', True):
+            root, links = updater.locations(self.home)
+            self.assertIn(self.home / '.local/bin/agent-memory-client.cmd', links)
+            first = self.enroll()['installed']
+            current = root / 'current'
+            self.assertFalse(current.is_symlink())
+            self.assertEqual(current.read_text(), 'releases/' + first)
+            self.assertFalse([path for path in links if path.is_symlink()])
+            updater.check_links(links)
+            skill = self.home / '.claude/skills/dream-memory'
+            self.assertEqual((skill / 'SKILL.md').read_text(),
+                             bundle()['files']['skill/dream-memory/SKILL.md']['content'])
+            command = (self.home / '.local/bin/agent-memory-client.cmd').read_text()
+            self.assertIn(str(current), command)
+            self.assertNotIn(first, command)  # Launchers follow `current`; updates need not rewrite them.
+            hook = subprocess.run([sys.executable, '-I', str(self.home / '.claude/hooks/agent-memory-recall.py')],
+                input=json.dumps({'cwd': str(self.home), 'source': 'startup'}), capture_output=True,
+                text=True, env=self.env, timeout=20)
+            self.assertEqual(hook.returncode, 0, hook.stderr)
+            self.assertIn('Shared agent memory', hook.stdout)
+
+            newer = bundle()
+            newer['files']['skill/dream-memory/SKILL.md']['content'] += '\nWindows copy refresh\n'
+            newer = rehash(newer)
+            with patch.object(updater, 'fetch', return_value=newer):
+                self.assertEqual(updater.update(self.home, newer['release'])['installed'], newer['release'])
+            self.assertEqual(updater.previous_release(root), first)
+            self.assertIn('Windows copy refresh', (skill / 'SKILL.md').read_text())
+            self.assertFalse(list(skill.parent.glob('.dream-memory.*')))
+            updater.check_links(links)
+            (skill / 'SKILL.md').write_text('edited')
+            with patch.object(updater, 'fetch', return_value=newer):
+                with self.assertRaisesRegex(ValueError, 'changed locally'):
+                    updater.update(self.home, newer['release'])
+            self.assertEqual(updater.installed(root), newer['release'])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -1,18 +1,28 @@
 #!/usr/bin/env python3
 """Check for client releases; install only the exact release approved by the local user."""
 import argparse
-import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.parse
 import urllib.request
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+    import msvcrt
+
+# Windows users cannot create symlinks without Developer Mode or elevation, so there the managed
+# paths are generated launchers and skill copies, and `current`/`previous` are pointer files.
+WINDOWS = os.name == 'nt'
 
 FILES = frozenset(('service/client.py', 'service/client_update.py',
     'hooks/agent-memory-recall.py', 'skill/dream-memory/SKILL.md',
@@ -57,16 +67,22 @@ def validate(bundle):
 
 def atomic_file(path, text, mode=0o600):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=path.parent, delete=False) as out:
+    # newline='' keeps the exact release bytes; Windows cannot replace a file that is still open.
+    with tempfile.NamedTemporaryFile('w', encoding='utf-8', newline='', dir=path.parent, delete=False) as out:
         temporary = Path(out.name)
         try:
             out.write(text)
             out.flush()
             os.fsync(out.fileno())
-            os.chmod(temporary, mode)
-            temporary.replace(path)
-        finally:
+        except BaseException:
+            out.close()
             temporary.unlink(missing_ok=True)
+            raise
+    try:
+        os.chmod(temporary, mode)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def atomic_link(path, target):
@@ -111,30 +127,121 @@ def fetch(config, origin):
 def locations(home):
     root = home / '.local/share/agent-memory-client'
     current = root / 'current'
+    command = '.cmd' if WINDOWS else ''
     return root, {
-        home / '.local/bin/agent-memory-client': current / 'service/client.py',
-        home / '.local/bin/agent-memory-update': current / 'service/client_update.py',
+        home / ('.local/bin/agent-memory-client' + command): current / 'service/client.py',
+        home / ('.local/bin/agent-memory-update' + command): current / 'service/client_update.py',
         home / '.claude/hooks/agent-memory-recall.py': current / 'hooks/agent-memory-recall.py',
         home / '.claude/skills/dream-memory': current / 'skill/dream-memory',
         home / '.agents/skills/dream-memory': current / 'skill/dream-memory',
     }
 
 
-def installed(root):
-    current = root / 'current'
-    if not current.is_symlink():
-        if current.exists():
-            raise ValueError('Managed current path is not a symlink')
-        return None
-    target = current.readlink()
+def read_pointer(root, name):
+    path = root / name
+    if WINDOWS:
+        if not path.exists() and not path.is_symlink():
+            return None
+        if path.is_symlink() or not path.is_file():
+            raise ValueError('Managed ' + name + ' path is not a pointer file')
+        target = Path(path.read_text(encoding='utf-8').strip())
+    else:
+        if not path.is_symlink():
+            if path.exists():
+                raise ValueError('Managed ' + name + ' path is not a symlink')
+            return None
+        target = path.readlink()
     if target.parent != Path('releases') or not DIGEST.fullmatch(target.name):
-        raise ValueError('Invalid current release link')
+        raise ValueError('Invalid ' + name + ' release link')
     return target.name
+
+
+def set_pointer(root, name, release):
+    if WINDOWS:
+        atomic_file(root / name, 'releases/' + release, 0o644)  # No newline: cmd's `set /p` reads it whole.
+    else:
+        atomic_link(root / name, Path('releases') / release)
+
+
+def installed(root):
+    return read_pointer(root, 'current')
+
+
+def generation(target):
+    """Split a managed target `<root>/current/<file>` into (root, file)."""
+    current = next(parent for parent in target.parents if parent.name == 'current')
+    return current.parent, target.relative_to(current)
+
+
+def launcher(path, target):
+    """The fixed text of a Windows launcher; it follows `current` like the POSIX symlinks do."""
+    root, relative = generation(target)
+    if path.suffix == '.cmd':
+        return ('@echo off\r\nsetlocal\r\n'
+                f'set /p AGENT_MEMORY_GENERATION=<"{root / "current"}"\r\n'
+                f'python -I "{root}\\%AGENT_MEMORY_GENERATION%\\{relative}" %*\r\n'
+                'exit /b %ERRORLEVEL%\r\n')
+    return ('#!/usr/bin/env python3\n'
+            '"""Managed by agent-memory-update: runs the current release\'s copy of this file."""\n'
+            'from pathlib import Path\nimport runpy\nimport sys\n\n'
+            f'root = Path({str(root)!r})\n'
+            'try:\n'
+            "    generation = (root / 'current').read_text(encoding='utf-8').strip()\n"
+            'except OSError:\n'
+            '    sys.exit(0)  # Like the hook itself, never fail the session.\n'
+            f'sys.argv[0] = str(root / generation / {relative.as_posix()!r})\n'
+            "runpy.run_path(sys.argv[0], run_name='__main__')\n")
+
+
+def files_of(path):
+    """A directory's files and bytes, ignoring caches Python may write when a skill script runs."""
+    return {str(file.relative_to(path)): file.read_bytes() for file in path.rglob('*')
+            if file.is_file() and '__pycache__' not in file.parts}
+
+
+def place(path, target):
+    """Point a managed path at its target: a symlink, or on Windows a launcher or a skill copy."""
+    if not WINDOWS:
+        atomic_link(path, target)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.suffix in ('.cmd', '.py'):
+        atomic_file(path, launcher(path, target), 0o755)
+        return
+    root, relative = generation(target)
+    staged = path.with_name('.' + path.name + '.new')
+    retired = path.with_name('.' + path.name + '.old')
+    for leftover in (staged, retired):
+        shutil.rmtree(leftover, ignore_errors=True)
+    shutil.copytree(root / 'releases' / installed(root) / relative, staged)
+    if path.exists():
+        path.rename(retired)
+    staged.rename(path)
+    shutil.rmtree(retired, ignore_errors=True)
+
+
+def remove(path):
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
 
 
 def check_links(links):
     for path, target in links.items():
-        if not path.is_symlink() or path.readlink() != target:
+        if WINDOWS:
+            if path.is_symlink():
+                unchanged = False
+            elif path.suffix in ('.cmd', '.py'):
+                unchanged = path.is_file() and path.read_bytes().decode(errors='replace') == launcher(path, target)
+            else:
+                root, relative = generation(target)
+                release = installed(root)
+                unchanged = (release is not None and path.is_dir() and
+                             files_of(path) == files_of(root / 'releases' / release / relative))
+        else:
+            unchanged = path.is_symlink() and path.readlink() == target
+        if not unchanged:
             raise ValueError('Managed installation changed locally: ' + str(path))
 
 
@@ -229,22 +336,22 @@ def enroll(home, approved_release=None):
         changed = []
         previous = installed(root)
         try:
+            set_pointer(root, 'current', release)  # Before placing: Windows copies the skill from it.
             for index, (path, target) in enumerate(links.items()):
                 saved = backup / str(index)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 if path.exists() or path.is_symlink():
                     path.rename(saved)
                 changed.append((path, saved))
-                atomic_link(path, target)
-            atomic_link(root / 'current', Path('releases') / release)
+                place(path, target)
             atomic_file(enrollment, json.dumps({'protocol': 2, 'origin': origin}) + '\n')
         except Exception:
             for path, saved in reversed(changed):
-                path.unlink(missing_ok=True)
+                remove(path)
                 if saved.exists() or saved.is_symlink():
                     saved.rename(path)
             if previous:
-                atomic_link(root / 'current', Path('releases') / previous)
+                set_pointer(root, 'current', previous)
             else:
                 (root / 'current').unlink(missing_ok=True)
             backup.rmdir()
@@ -266,8 +373,12 @@ def update(home, approved_release=None):
     stop_legacy_timer(home)
     if release != before:
         if before:
-            atomic_link(root / 'previous', Path('releases') / before)
-        atomic_link(root / 'current', Path('releases') / release)
+            set_pointer(root, 'previous', before)
+        set_pointer(root, 'current', release)
+        if WINDOWS:  # Copies do not follow `current` by themselves; launchers do.
+            for path, target in links.items():
+                if path.suffix not in ('.cmd', '.py'):
+                    place(path, target)
     atomic_file(root / 'enrollment.json', json.dumps({'protocol': 2, 'origin': enrollment['origin']}) + '\n')
     return receipt(root, release, before)
 
@@ -298,8 +409,19 @@ def later(home, release):
 
 
 def previous_release(root):
-    path = root / 'previous'
-    return path.readlink().name if path.is_symlink() else None
+    return read_pointer(root, 'previous')
+
+
+def lock(handle):
+    if fcntl:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        return
+    while True:
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            return
+        except OSError:
+            time.sleep(0.2)
 
 
 def main():
@@ -319,8 +441,8 @@ def main():
         print(json.dumps({'enrolled': (root / 'enrollment.json').exists(), **receipt}))
         return
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with (root / 'update.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with (root / 'update.lock').open('a') as handle:
+        lock(handle)
         try:
             if args.command == 'enroll':
                 result = enroll(home, args.approved_release)

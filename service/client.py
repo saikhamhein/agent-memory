@@ -84,6 +84,17 @@ def canonical_root(path):
     return str(Path(found[1][:-len('/.git')]) / inside)
 
 
+def posix_path(path):
+    """A Windows path as the server's absolute POSIX form: C:\\work\\app -> /c/work/app.
+
+    Project paths are logical names on the server, which accepts only absolute POSIX paths."""
+    found = re.match(r'^([A-Za-z]):[\\/](.*)$', path)
+    if found:
+        rest = found.group(2).replace('\\', '/').strip('/')
+        return '/' + found.group(1).lower() + ('/' + rest if rest else '')
+    return path
+
+
 def remote_key(path):
     """The project as `/<host>/<owner>/<repo>[/<subdir>]` from the origin remote, or '' without one.
 
@@ -109,7 +120,7 @@ def remote_key(path):
 def project_directory(path):
     """The directory under /projects/ that holds a project's memories: its git remote's key, else its path."""
     key = remote_key(path)
-    return '/projects' + (key or canonical_root(path))
+    return '/projects' + (key or posix_path(canonical_root(path)))
 
 
 def parser():
@@ -167,7 +178,7 @@ def parser():
 
 
 def recall(api, args, query):
-    project = canonical_root(args.project) if args.project else ''
+    project = posix_path(canonical_root(args.project)) if args.project else ''
     remote = remote_key(args.project) if args.project else ''
     return api.call('POST', '/v1/recall', dict(project=project, remote=remote, role=args.role, topics=args.topic,
         query=query, client=args.client))
@@ -226,13 +237,13 @@ def run(args):
             return api.call('POST', f'/v1/memory_stores/live/memory_versions/{q(args.id)}/redact', {})
         return api.call('POST', f'/v1/observations/{q(args.id)}/redact', {})
     if args.action == 'start':
-        return api.call('POST', '/v1/dreams', dict(sessions=json.loads(args.sessions.read_text()) if args.sessions else []))
+        return api.call('POST', '/v1/dreams', dict(sessions=json.loads(args.sessions.read_text(encoding='utf-8')) if args.sessions else []))
     if args.action == 'show':
         if not args.id:
             return api.call('GET', '/v1/dreams')
         return api.call('GET', f'/v1/dreams/{q(args.id)}' + ('?diff=true' if args.diff else ''))
     if args.action == 'adopt':
-        return api.call('POST', f'/v1/dreams/{q(args.id)}/adopt', json.loads(args.review.read_text()))
+        return api.call('POST', f'/v1/dreams/{q(args.id)}/adopt', json.loads(args.review.read_text(encoding='utf-8')))
     if args.action == 'evaluate':
         return api.call('GET', f'/v1/dreams/{q(args.id)}/evaluate')
     return api.call('POST', f'/v1/dreams/{q(args.id)}/cancel', {})
@@ -242,6 +253,10 @@ ERRORS = (OSError, ValueError, KeyError, urllib.error.URLError)
 
 
 def main():
+    # Memories are UTF-8; a Windows console or pipe would otherwise use a legacy code page.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8')
     try:
         result = run(parser().parse_args())
     except ERRORS as error:

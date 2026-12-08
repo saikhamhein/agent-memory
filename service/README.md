@@ -50,6 +50,16 @@ The updater pins the server origin at enrollment, allows HTTPS or literal loopba
 
 Managed links are `~/.local/bin/agent-memory-client`, `~/.local/bin/agent-memory-update`, `~/.claude/hooks/agent-memory-recall.py`, and `dream-memory` under both `~/.claude/skills` and `~/.agents/skills`. Existing files at those exact paths are preserved in `~/.local/share/agent-memory-client/bootstrap-backup` during enrollment. Credentials, project instruction files and other skills are untouched. Updates refuse locally changed managed links or release contents instead of overwriting them. The updater does not register missing agent hooks or create reflection tasks. Existing scheduler copies of the reflection prompt are not changed; its current source is available under the release's `ops` directory. Already loaded skills remain in a running agent's context until it reloads them or starts a new session.
 
+### Windows clients
+
+The client, updater and hook run on Windows with Python 3.11+ on `PATH` as `python`; the server is Linux only. `~` is the user profile folder (`%USERPROFILE%`). Windows users cannot create symlinks without Developer Mode or elevation, so enrollment there installs files instead:
+
+- `current` and `previous` under `~/.local/share/agent-memory-client` are pointer files holding `releases/RELEASE`.
+- `~/.local/bin/agent-memory-client.cmd` and `agent-memory-update.cmd` are launchers, and `~/.claude/hooks/agent-memory-recall.py` is a stub; all three run the file in the release `current` names, so updates do not rewrite them.
+- Both `dream-memory` skill folders are copies of the current release's skill, replaced on each update.
+
+Updates refuse locally changed launchers or skill copies, as they do changed links. A Windows project path is sent as `/c/work/app` for `C:\work\app`, since the server accepts only absolute POSIX paths; a project with an `origin` remote is matched by its remote on every machine as before. Add `%USERPROFILE%\.local\bin` to `PATH` to run `agent-memory-client` by name.
+
 `agent-memory-update status` reports enrollment, installed release and last installation result. State and generations live under `~/.local/share/agent-memory-client`. If stopping a legacy timer fails, installation remains inactive; resolve the host restriction before retrying the approved release. Changing the trusted server origin requires an explicit enrollment migration, not an automatic redirect.
 
 | Item | Location |

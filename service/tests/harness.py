@@ -157,6 +157,7 @@ class Server:
         shutil.copy(self.root / 'server.toml', config / 'server.toml')
         env = {k: v for k, v in os.environ.items() if not k.startswith('AGENT_MEMORY')}
         env['HOME'] = str(home)
+        env['USERPROFILE'] = str(home)  # Path.home() on Windows
         return home, env
 
     def client(self, *args, role='admin', env=None, binary=False, check=None, stdin=None):

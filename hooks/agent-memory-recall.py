@@ -29,7 +29,8 @@ except Exception:  # without the client, from_service fails too; log cwd
 def from_service(project):
     try:
         recalled = subprocess.run([sys.executable, str(CLIENT), 'recall', '--project', project,
-                                   '--client', 'session-start'], capture_output=True, text=True, timeout=10)
+                                   '--client', 'session-start'], capture_output=True, encoding='utf-8',
+                                  errors='replace', timeout=10)
     except (OSError, subprocess.SubprocessError):
         return ''
     return recalled.stdout if recalled.returncode == 0 else ''
@@ -37,8 +38,8 @@ def from_service(project):
 
 def from_mirror():
     try:
-        config = tomllib.loads((CONFIG / 'server.toml').read_text())
-        selected = json.loads((CONFIG / 'client.json').read_text())
+        config = tomllib.loads((CONFIG / 'server.toml').read_text(encoding='utf-8'))
+        selected = json.loads((CONFIG / 'client.json').read_text(encoding='utf-8'))
         # A server on this computer is not necessarily the server this session selected.
         if selected['url'].rstrip('/') != 'http://' + config['listen']:
             return ''
@@ -47,7 +48,7 @@ def from_mirror():
             return ''
         index = Path(config['database']).with_name('mnt') / 'shared-agent-memory/INDEX.md'
         text = ('The memory service is unavailable; this is the mirror index. Use the mirror files until it is back.\n\n'
-                + index.read_text())
+                + index.read_text(encoding='utf-8'))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return ''
     if len(text) <= START_MAX:
@@ -73,7 +74,7 @@ else:
         via = 'none'
 try:
     LOG.parent.mkdir(parents=True, exist_ok=True)
-    with LOG.open('a') as log:
+    with LOG.open('a', encoding='utf-8') as log:
         log.write(json.dumps({'ts': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'session_id': event.get('session_id', ''),
                               'source': source, 'project': project, 'chars': len(text),
                               'ok': via != 'none', 'via': via}) + '\n')
