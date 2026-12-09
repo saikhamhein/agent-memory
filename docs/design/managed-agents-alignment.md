@@ -51,7 +51,7 @@ From `feat/recall-on-demand` (d125894, not merged), the workstreams take text-on
 | Mounted directory, file tools, mount note | **Adapt: read via files, write via the API** | Read-only mirror plus a fixed mount note. A writable mount needs the self-hosted sync worker (15 s sync, store-wins overwrites, deletion modes). |
 | `read_only` / `read_write` access; prompt-injection warning | **Adapt** | Ordinary sessions get read and suggest only (user ruling, 2026-11-01). Their `agent-session` token holds `recall` and `observe`, and their captures go to append-only observations, which are never recalled. Only the daily dream, or a dream the user asks for, holds the maintenance token that can write the live store. |
 | Up to 8 stores per session; per-session `instructions` | **Reject** | Directories give the scoping, and there is no attach step. |
-| Dream inputs: store + 1–100 sessions + `instructions` → new output store; inputs never modified | **Adapt** | The live store, any number of session locators with hashes (no 100 cap: the catalog offers every pending log) (transcripts stay where they are), and pending observations. The agent running the dream is the synthesizer, so dream `instructions` are dropped. |
+| Dream inputs: store + 1–100 sessions + `instructions` → new output store; inputs never modified | **Adapt** | The live store, session locators with hashes for every pending log, with no count cap (transcripts stay where they are), and pending observations. The agent running the dream is the synthesizer, so dream `instructions` are dropped. |
 | Status `pending/running/completed/failed/canceled`; cancel; dream archive; `usage`; error types; `update_existing` | **Adapt** | `running` → `completed` (adopted) or `canceled`. There is no queue, no async pipeline, no token usage, and no write without review. |
 | Use the output in place of the input | **Adapt: adopt = per-memory merge** | The live store id, mirror and history stay continuous. Only true conflicts block adoption. |
 
@@ -287,7 +287,7 @@ Reads are not MCP resources either: in Claude Code those are `@`-mentions made b
 Rulings from the v2 triage (`docs/coordination/v2-review-triage.md`) are cited by id, for example X10.
 
 1. **Start (`POST /v1/dreams`, `review`).**
-   - Body: `{"sessions": [{source, locator, sha256?}]}`, with 0–100 unique locators.
+   - Body: `{"sessions": [{source, locator, sha256?}]}`, with any number of unique locators, bounded only by the 4 MiB request body limit.
    - Each item holds only those three keys; any other key is 400 (X8).
    - **At most one dream is `running`.** A start while one runs returns 409 `dream_running`, with `paths: [<running dream id>]` (X10).
    - In one transaction it:
