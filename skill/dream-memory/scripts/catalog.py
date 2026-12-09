@@ -17,7 +17,6 @@ import re
 import sys
 import tempfile
 
-MAX_SESSIONS = 100
 HASH = re.compile(r'[a-f0-9]{64}')
 PROVIDERS = {'codex', 'claude', 'deepseek'}
 
@@ -88,8 +87,8 @@ def read_state(out):
 
 
 def validate_batch(batch):
-    if not isinstance(batch, list) or len(batch) > MAX_SESSIONS:
-        raise ValueError('A batch must contain at most 100 sessions')
+    if not isinstance(batch, list):
+        raise ValueError('A batch must be a list of sessions')
     seen = set()
     for row in batch:
         if not isinstance(row, dict) or set(row) != {'source', 'locator', 'sha256'}:
@@ -180,7 +179,7 @@ def catalog(home, out):
     result['unavailable_versions'] = unavailable
     # Oldest available content first; unavailable content remains in coverage,
     # but cannot starve readable work. Scans never clear the durable queue.
-    sessions = [{k: row[k] for k in ('source', 'locator', 'sha256')} for row in available[:MAX_SESSIONS]]
+    sessions = [{k: row[k] for k in ('source', 'locator', 'sha256')} for row in available]
     atomic_write(out / 'review-state.json', encoded(state))
     text = encoded(sessions)
     batches = out / 'batches'
@@ -197,8 +196,7 @@ def catalog(home, out):
     return {'files': len(result['files']), 'changed': sum(f['changed_since_previous_scan'] for f in result['files']),
             'pending': len(state['pending']), 'unavailable': len(unavailable),
             'unstable': sum(not f['stable_during_scan'] for f in result['files']), 'errors': len(result['errors']),
-            'catalog': str(previous_path), 'sessions': str(batch), 'selected': len(sessions),
-            'sessions_left_out': max(0, len(available) - MAX_SESSIONS)}
+            'catalog': str(previous_path), 'sessions': str(batch), 'selected': len(sessions)}
 
 
 def main():

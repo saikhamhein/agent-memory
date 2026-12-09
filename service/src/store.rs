@@ -16,8 +16,6 @@ use uuid::Uuid;
 
 /// Memories per store.
 pub const MAX_MEMORIES: i64 = 10_000;
-/// Sessions per dream.
-pub const MAX_SESSIONS: usize = 100;
 
 const V1_TABLES: &str = "
 CREATE TABLE IF NOT EXISTS revisions (id INTEGER PRIMARY KEY, parent INTEGER, created TEXT NOT NULL,
@@ -988,8 +986,7 @@ impl Store {
     pub fn dream_start(&mut self, sessions: &Value, _actor: &str) -> Result<Value> {
         let list = sessions
             .as_array()
-            .filter(|a| a.len() <= MAX_SESSIONS)
-            .ok_or_else(|| invalid("sessions must be an array of at most 100 sessions"))?;
+            .ok_or_else(|| invalid("sessions must be an array"))?;
         let mut locators = HashSet::new();
         for s in list {
             let fields = s

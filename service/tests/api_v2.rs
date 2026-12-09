@@ -1681,15 +1681,8 @@ async fn error_mapping_bad_requests() {
         assert_eq!(code, StatusCode::BAD_REQUEST, "{name}: {response}");
         assert_invalid(&(code, response), "");
     }
-    // Dream start: 101 sessions and duplicate locators.
+    // Dream start: duplicate locators.
     let session = |n: usize| json!({"source": "claude", "locator": format!("/s/{n}.jsonl")});
-    let many: Vec<_> = (0..101).map(session).collect();
-    assert_eq!(
-        fx.call("POST", "/v1/dreams", "admin", json!({"sessions": many}))
-            .await
-            .0,
-        StatusCode::BAD_REQUEST
-    );
     assert_eq!(
         fx.call(
             "POST",
@@ -1701,9 +1694,10 @@ async fn error_mapping_bad_requests() {
         .0,
         StatusCode::BAD_REQUEST
     );
-    let hundred: Vec<_> = (0..100).map(session).collect();
+    // No cap on the batch size: more than the old 100 limit is accepted.
+    let many: Vec<_> = (0..150).map(session).collect();
     let (code, started) = fx
-        .call("POST", "/v1/dreams", "admin", json!({"sessions": hundred}))
+        .call("POST", "/v1/dreams", "admin", json!({"sessions": many}))
         .await;
     assert_eq!(code, StatusCode::OK);
     // One dream runs at a time (X10): cancel it before the next start.
