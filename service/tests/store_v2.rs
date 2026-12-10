@@ -1125,7 +1125,6 @@ fn dream_start_freezes_and_clones() {
             .map(|i| json!({"source": "claude", "locator": format!("/tmp/{i}.jsonl")}))
             .collect()
     };
-    invalid(ts.store.dream_start(&numbered(101), "token:review"));
     let duplicate = json!([
         {"source": "claude", "locator": "/tmp/same.jsonl"},
         {"source": "claude", "locator": "/tmp/same.jsonl"},
@@ -1136,9 +1135,10 @@ fn dream_start_freezes_and_clones() {
             .dream_start(&json!([{"source": "claude"}]), "token:review"),
     );
     assert_eq!(data(&ts.store.dreams().unwrap()).len(), dreams);
-    let hundred = start(&mut ts, numbered(100));
+    // No cap on the batch size.
+    let many = start(&mut ts, numbered(150));
     ts.store
-        .dream_cancel(&id(&hundred), "token:review")
+        .dream_cancel(&id(&many), "token:review")
         .unwrap();
     start(&mut ts, json!([]));
     assert_eq!(data(&ts.store.dreams().unwrap()).len(), dreams + 2);

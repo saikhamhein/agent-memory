@@ -51,20 +51,21 @@ class CatalogTests(unittest.TestCase):
             sessions = Path(self.catalog('--home', str(home), XDG_STATE_HOME=str(state))['sessions'])
             self.assertEqual(sessions.parent, state / 'agent-memory/sources/batches')
 
-    def test_overflow_survives_scans_and_only_acknowledged_content_leaves_queue(self):
+    def test_offers_every_pending_log_and_only_acknowledged_content_leaves_queue(self):
         with tempfile.TemporaryDirectory() as tmp:
             home, root = self.home_with_log(tmp), Path(tmp) / 'root'
             for n in range(100):
                 (home / f'.claude/projects/p/extra-{n}.jsonl').write_text('{}\n')
             args = ('--home', str(home), '--root', str(root))
             first = self.catalog(*args)
-            self.assertEqual((first['selected'], first['sessions_left_out']), (100, 1))
+            self.assertEqual(first['selected'], 101)
+            self.assertNotIn('sessions_left_out', first)
             self.assertEqual(self.catalog(*args)['pending'], 101)
             ack = self.catalog(*args, '--ack', first['sessions'])
-            self.assertEqual(ack['new_acknowledgements'], 100)
-            self.assertEqual(self.catalog(*args)['selected'], 1)
+            self.assertEqual(ack['new_acknowledgements'], 101)
+            self.assertEqual(self.catalog(*args)['selected'], 0)
             self.assertEqual(self.catalog(*args, '--ack', first['sessions'])['new_acknowledgements'], 0)
-            self.assertEqual(self.catalog(*args)['pending'], 1)
+            self.assertEqual(self.catalog(*args)['pending'], 0)
 
     def test_late_ack_preserves_new_content_and_other_reviewers_acknowledgements(self):
         with tempfile.TemporaryDirectory() as tmp:
