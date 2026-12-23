@@ -70,8 +70,26 @@ class UpdateTests(unittest.TestCase):
             text=True, env=self.env, timeout=20)
         self.assertEqual(hook.returncode, 0, hook.stderr)
         self.assertIn('Shared agent memory', hook.stdout)
+        agy_hook = subprocess.run([sys.executable, str(self.home / '.gemini/config/hooks/agent-memory-recall.py')],
+            input=json.dumps({'conversationId': 'conv-1', 'workspacePaths': [str(self.home)], 'hookEventName': 'SessionStart'}),
+            capture_output=True, text=True, env=self.env, timeout=20)
+        self.assertEqual(agy_hook.returncode, 0, agy_hook.stderr)
+        self.assertIn('Shared agent memory', json.loads(agy_hook.stdout)['injectSteps'][0]['systemMessage']['systemMessage'])
         self.assertFalse(list((self.root / 'current').resolve().rglob('__pycache__')))
         self.assertEqual(self.apply()['installed'], expected['release'])
+
+    def test_existing_enrollment_backfills_antigravity_hook_and_refuses_local_edits(self):
+        self.enroll()
+        agy = self.home / '.gemini/config/hooks/agent-memory-recall.py'
+        agy.unlink()  # Simulate an earlier enrollment created before Antigravity support existed.
+        self.apply()
+        self.assertTrue(agy.is_symlink())
+        self.assertEqual(agy.readlink(), self.links[agy])
+        agy.unlink()
+        agy.write_text('custom hook')
+        with self.assertRaisesRegex(ValueError, 'changed locally'):
+            self.apply()
+        self.assertEqual(agy.read_text(), 'custom hook')
 
     def test_installed_updater_progresses_a_b_c_and_rolls_back_failed_candidate(self):
         # A real HTTP release source permits exercising the installed executable and its successor.
@@ -302,6 +320,11 @@ class UpdateTests(unittest.TestCase):
                 text=True, env=self.env, timeout=20)
             self.assertEqual(hook.returncode, 0, hook.stderr)
             self.assertIn('Shared agent memory', hook.stdout)
+            agy_hook = subprocess.run([sys.executable, '-I', str(self.home / '.gemini/config/hooks/agent-memory-recall.py')],
+                input=json.dumps({'conversationId': 'conv-win', 'workspacePaths': [str(self.home)]}),
+                capture_output=True, text=True, env=self.env, timeout=20)
+            self.assertEqual(agy_hook.returncode, 0, agy_hook.stderr)
+            self.assertIn('Shared agent memory', json.loads(agy_hook.stdout)['injectSteps'][0]['systemMessage']['systemMessage'])
 
             newer = bundle()
             newer['files']['skill/dream-memory/SKILL.md']['content'] += '\nWindows copy refresh\n'
@@ -351,6 +374,18 @@ class UpdateTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'changed locally'):
                     updater.update(self.home, newer['release'])
             updater.place(stub, links[stub])
+
+            # Windows backfills a missing Antigravity stub from earlier enrollments and refuses local edits.
+            agy_stub = self.home / '.gemini/config/hooks/agent-memory-recall.py'
+            agy_stub.unlink()
+            with patch.object(updater, 'fetch', return_value=newer):
+                updater.update(self.home, newer['release'])
+            self.assertIn('runpy', agy_stub.read_text())
+            agy_stub.write_text('custom agy')
+            with patch.object(updater, 'fetch', return_value=newer):
+                with self.assertRaisesRegex(ValueError, 'changed locally'):
+                    updater.update(self.home, newer['release'])
+            updater.place(agy_stub, links[agy_stub])
 
             (skill / 'SKILL.md').write_text('edited')
             with patch.object(updater, 'fetch', return_value=newer):

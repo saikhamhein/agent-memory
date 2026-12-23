@@ -147,14 +147,15 @@ def reconcile_server_health(server_text, health_text):
 def check_client_separation(checkout, home):
     """A server pull must not change code reached through legacy client links into this checkout."""
     checkout = checkout.resolve()
+    skills = [home / name for name in ('.claude/skills/dream-memory', '.agents/skills/dream-memory')]
     paths = [home / name for name in (
         '.local/bin/agent-memory-client', '.local/bin/agent-memory-update',
-        '.claude/hooks/agent-memory-recall.py', '.claude/skills/dream-memory', '.agents/skills/dream-memory')]
+        '.claude/hooks/agent-memory-recall.py', '.gemini/config/hooks/agent-memory-recall.py')] + skills
     # A copied skill directory can still contain individual links into the checkout.
-    nested = [entry for skill in paths[-2:] if skill.is_dir()
+    nested = [entry for skill in skills if skill.is_dir()
               for entry in skill.rglob('*') if entry.is_symlink()]
     # rglob does not descend through directory symlinks; resolve runtime entry points explicitly.
-    leaves = [skill / name for skill in paths[-2:] for name in ('SKILL.md', 'scripts/catalog.py')]
+    leaves = [skill / name for skill in skills for name in ('SKILL.md', 'scripts/catalog.py')]
     paths.extend(leaves)
     paths.extend(nested)
     linked = [str(path) for path in paths if path.resolve().is_relative_to(checkout)]

@@ -497,6 +497,7 @@ class TokenReconcileTests(unittest.TestCase):
             self.assertEqual((self.config_dir / name).stat().st_mode & 0o777, 0o600, name)
         for name in ('.config/agent-memory/client.json', '.local/bin/agent-memory-client',
                      '.local/bin/agent-memory-update', '.claude/hooks/agent-memory-recall.py',
+                     '.gemini/config/hooks/agent-memory-recall.py',
                      '.claude/skills/dream-memory', '.agents/skills/dream-memory'):
             self.assertFalse((self.box.home / name).exists(), name)
         self.assertTrue(self.box.service_active())
@@ -507,8 +508,8 @@ class TokenReconcileTests(unittest.TestCase):
         config.write_text('{"url":"https://independent.example","token":"remote-client-secret"}\n')
         sentinels = [config]
         for name in ('.local/bin/agent-memory-client', '.local/bin/agent-memory-update',
-                     '.claude/hooks/agent-memory-recall.py', '.claude/skills/dream-memory/SKILL.md',
-                     '.agents/skills/dream-memory/SKILL.md'):
+                     '.claude/hooks/agent-memory-recall.py', '.gemini/config/hooks/agent-memory-recall.py',
+                     '.claude/skills/dream-memory/SKILL.md', '.agents/skills/dream-memory/SKILL.md'):
             path = self.box.home / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('independent client: ' + name)
@@ -621,7 +622,8 @@ class UpdateLocalTests(unittest.TestCase):
             ran = self.box.run('./update-local.sh')
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
         for name in ('.claude/skills/dream-memory', '.agents/skills/dream-memory',
-                     '.claude/hooks/agent-memory-recall.py', '.local/bin/agent-memory-client'):
+                     '.claude/hooks/agent-memory-recall.py', '.gemini/config/hooks/agent-memory-recall.py',
+                     '.local/bin/agent-memory-client'):
             path = self.box.home / name
             self.assertFalse(path.exists() or path.is_symlink(), path)
 
@@ -653,6 +655,7 @@ class UpdateLocalTests(unittest.TestCase):
             ('.local/bin/agent-memory-client', 'service/client.py'),
             ('.local/bin/agent-memory-update', 'service/client_update.py'),
             ('.claude/hooks/agent-memory-recall.py', 'hooks/agent-memory-recall.py'),
+            ('.gemini/config/hooks/agent-memory-recall.py', 'hooks/agent-memory-recall.py'),
             ('.claude/skills/dream-memory', 'skill/dream-memory'),
             ('.agents/skills/dream-memory', 'skill/dream-memory'),
         ):

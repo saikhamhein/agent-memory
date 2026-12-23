@@ -1,12 +1,12 @@
 # agent-memory
 
-One memory store shared by Claude Code, Codex and DeepSeek Harness on one machine, and by the same user's other machines over Tailscale (see service/README.md). A preference or lesson given to one agent, once a review run accepts it, is in the context of every later session, in all three tools and every project.
+One memory store shared by Claude Code, Codex, DeepSeek Harness and Antigravity on one machine, and by the same user's other machines over Tailscale (see service/README.md). A preference or lesson given to one agent, once a review run accepts it, is in the context of every later session, in all four tools and every project.
 
 Each memory is a short Markdown file. A small Rust service keeps them in SQLite, listens on `127.0.0.1:8787`, and makes no network calls of its own. Sessions can read the store and suggest changes. Only a separate review run, the dream, changes it.
 
 ## What a session starts with
 
-At session start, a Claude Code hook puts a short view of the store into the context. With one pinned rule and one topic memory, the view is:
+At session start, a Claude Code or Antigravity hook puts a short view of the store into the context. With one pinned rule and one topic memory, the view is:
 
 ```
 # Shared agent memory — revision 2
@@ -41,7 +41,7 @@ Codex and DeepSeek Harness get the same view through their global instructions, 
 
 When the user corrects an agent ("from now on, use pnpm here"), the agent applies it at once and records an observation: a proposed memory file with the user's words as evidence. Observations are never recalled. The session's token cannot write memories; the service answers HTTP 403.
 
-A dream is an agent run, started on request or by a daily schedule, that holds the maintenance token and needs no approval. It reads the user's own messages from recent Claude Code, Codex and DeepSeek session logs, checks each observation against them, and edits a copy of the store: adding, merging, rewording or retiring memories. The service then merges the copy back memory by memory, and refuses any memory that changed in the meantime.
+A dream is an agent run, started on request or by a daily schedule, that holds the maintenance token and needs no approval. It reads the user's own messages from recent Claude Code, Codex, DeepSeek and Antigravity session logs, checks each observation against them, and edits a copy of the store: adding, merging, rewording or retiring memories. The service then merges the copy back memory by memory, and refuses any memory that changed in the meantime.
 
 This split exists for two reasons. A session misled by a web page or a file cannot plant a rule that every later session would follow. And the agent's own reading of a conversation is never evidence; the user's words are.
 
@@ -119,6 +119,24 @@ After an approved client enrollment creates the stable installed hook path, regi
 
 On Windows, use `python` and the absolute path, as in `python -I C:/Users/NAME/.claude/hooks/agent-memory-recall.py`.
 
+For Antigravity, register the managed hook in `~/.gemini/config/hooks.json` (Antigravity discovers the `dream-memory` skill from `~/.agents/skills/dream-memory` automatically):
+
+```json
+{
+  "agent-memory-recall": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 -I ~/.gemini/config/hooks/agent-memory-recall.py",
+        "timeout": 30
+      }
+    ]
+  }
+}
+```
+
+On Windows, use `python -I C:/Users/NAME/.gemini/config/hooks/agent-memory-recall.py`. The same script detects Antigravity's `SessionStart` payload and returns `injectSteps` (`systemMessage`) instead of Claude Code's `hookSpecificOutput`. Existing enrollments upgrading from an earlier release can run `agent-memory-update apply --approved-release RELEASE` once more with the new updater to create `~/.gemini/config/hooks/agent-memory-recall.py` immediately.
+
 The hook skips resumed sessions, whose transcript already holds the view, and logs every run to `~/.cache/agent-memory/recall-log.jsonl`.
 
 Codex and DeepSeek Harness have no session-start hook, so add this to the agent's global instructions (for Codex, `~/.codex/AGENTS.md`):
@@ -191,7 +209,7 @@ All of these use `--config ~/.config/agent-memory/maintainer.json`.
 | Path | What |
 | --- | --- |
 | `service/` | Rust service, `client.py` (installed as `agent-memory-client`), installer, tests |
-| `hooks/agent-memory-recall.py` | Claude Code SessionStart hook |
+| `hooks/agent-memory-recall.py` | Claude Code and Antigravity SessionStart hook |
 | `skill/dream-memory/` | The dream skill and the session-log catalog script |
 | `ops/daily-memory-dream.md` | Prompt for a scheduled daily dream |
 | `memory.py` | Forwards `memory.py recall` to the client, for older loader lines |

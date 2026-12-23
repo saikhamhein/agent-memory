@@ -464,6 +464,63 @@ class HookTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.run_hook(env=bare).stdout, '')  # no credentials and no mirror: silent, never an error
 
+    def test_antigravity_session_start_injects_system_message_and_falls_back(self):
+        payload = {
+            'conversationId': 'conv-agy-1',
+            'workspacePaths': [str(self.worktree)],
+            'artifactDirectoryPath': str(self.home / '.gemini/antigravity/brain/conv-agy-1'),
+            'hookEventName': 'SessionStart',
+            'cwd': str(self.home),
+        }
+        result = self.run_hook(stdin=json.dumps(payload))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        body = json.loads(result.stdout)
+        self.assertEqual(set(body), {'injectSteps'})
+        [step] = body['injectSteps']
+        text = step['systemMessage']['systemMessage']
+        self.assertIn(START_HEADING, text)
+        self.assertIn('Remove what is not needed.', text)
+        self.assertIn('Run the project tests first.', text)
+        line = self.hook_log()[-1]
+        self.assertEqual((line['session_id'], line['source'], line['project'], line['via'], line['ok']),
+                         ('conv-agy-1', 'antigravity', str(self.repo), 'service', True))
+
+        # Empty workspacePaths falls back to cwd.
+        fallback_cwd = dict(payload, conversationId='conv-agy-2', workspacePaths=[], cwd=str(self.worktree))
+        result = self.run_hook(stdin=json.dumps(fallback_cwd))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Run the project tests first.', json.loads(result.stdout)['injectSteps'][0]['systemMessage']['systemMessage'])
+        self.assertEqual(self.hook_log()[-1]['project'], str(self.repo))
+
+        # A cwd inside workspacePaths[0] keeps subdirectory precision.
+        (self.worktree / 'sub').mkdir(exist_ok=True)
+        self.server.seed(project_path(self.repo / 'sub', 'agy-sub-rule'), 'Sub rule', 'Antigravity subdir rule.')
+        subdir_payload = dict(payload, conversationId='conv-agy-sub', cwd=str(self.worktree / 'sub'))
+        subdir_res = self.run_hook(stdin=json.dumps(subdir_payload))
+        self.assertEqual(subdir_res.returncode, 0, subdir_res.stderr)
+        self.assertIn('Antigravity subdir rule.', json.loads(subdir_res.stdout)['injectSteps'][0]['systemMessage']['systemMessage'])
+        self.assertEqual(self.hook_log()[-1]['project'], str(self.repo / 'sub'))
+
+        # Malformed non-string fields still fail open with exit 0.
+        for bad in ({'cwd': 123, 'session_id': ['x'], 'source': {'a': 1}},
+                    {'conversationId': 42, 'workspacePaths': [None, ''], 'cwd': 99}):
+            res = self.run_hook(stdin=json.dumps(bad))
+            self.assertEqual(res.returncode, 0, res.stderr)
+
+        # Service down falls back to mirror INDEX.md in Antigravity's injectSteps format.
+        self.server.stop()
+        down = self.run_hook(stdin=json.dumps(payload))
+        self.assertEqual(down.returncode, 0, down.stderr)
+        down_text = json.loads(down.stdout)['injectSteps'][0]['systemMessage']['systemMessage']
+        self.assertIn('mirror index', down_text)
+        self.assertEqual(self.hook_log()[-1]['via'], 'index')
+
+        # No service and no mirror emits valid empty JSON object for strict protojson.
+        bare = {**self.env, 'HOME': str(self.server.root / 'empty')}
+        empty = self.run_hook(stdin=json.dumps(payload), env=bare)
+        self.assertEqual(empty.returncode, 0, empty.stderr)
+        self.assertEqual(json.loads(empty.stdout), {})
+
 
 if __name__ == '__main__':
     unittest.main()
