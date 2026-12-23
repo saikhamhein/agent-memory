@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Claude Code SessionStart hook: inject the shared-memory start view once per session.
+"""SessionStart hook for Claude Code and Antigravity: inject the shared-memory start view once per session.
 
-~/.claude/hooks/agent-memory-recall.py links here; the client is service/client.py beside it. If the
-service is down or hangs, it injects the read-only mirror's INDEX.md, cut to fit Claude Code's
-10,000-character cap. Each run appends one line to ~/.cache/agent-memory/recall-log.jsonl, so missed
-injections show up. It always exits 0. The client reads ~/.config/agent-memory/client.json; the mirror
-is <database dir>/mnt, with the database named in ~/.config/agent-memory/server.toml."""
+~/.claude/hooks/agent-memory-recall.py and ~/.gemini/config/hooks/agent-memory-recall.py link here;
+the client is service/client.py beside it. If the service is down or hangs, it injects the read-only
+mirror's INDEX.md, cut to fit the 10,000-character cap. Each run appends one line to
+~/.cache/agent-memory/recall-log.jsonl, so missed injections show up. It always exits 0. The client
+reads ~/.config/agent-memory/client.json; the mirror is <database dir>/mnt, with the database named
+in ~/.config/agent-memory/server.toml."""
 import hashlib
 import json
 from pathlib import Path
@@ -57,13 +58,34 @@ def from_mirror():
     return text[:text.rfind('\n', 0, START_MAX - len(tail)) + 1] + tail
 
 
+def string(value):
+    return value if isinstance(value, str) else ''
+
+
+def pick_project(event, antigravity):
+    cwd = string(event.get('cwd'))
+    if antigravity and isinstance(event.get('workspacePaths'), list):
+        workspace = next((p for p in event['workspacePaths'] if isinstance(p, str) and p), '')
+        if workspace:
+            if cwd:
+                try:
+                    if Path(cwd).resolve().is_relative_to(Path(workspace).resolve()):
+                        return cwd
+                except (OSError, ValueError):
+                    pass
+            return workspace
+    return cwd or str(Path.cwd())
+
+
 try:
     event = json.load(sys.stdin)
     event = event if isinstance(event, dict) else {}
 except ValueError:
     event = {}
-source = event.get('source', '')
-project = canonical_root(event.get('cwd') or str(Path.cwd()))
+antigravity = any(k in event for k in ('conversationId', 'workspacePaths', 'artifactDirectoryPath'))
+source = string(event.get('source')) or ('antigravity' if antigravity else '')
+project = canonical_root(pick_project(event, antigravity))
+session_id = string(event.get('session_id')) or string(event.get('conversationId'))
 if source in ('resume', 'fork'):  # the resumed or forked transcript already holds the start view
     text, via = '', 'skipped'
 else:
@@ -75,10 +97,12 @@ else:
 try:
     LOG.parent.mkdir(parents=True, exist_ok=True)
     with LOG.open('a', encoding='utf-8') as log:
-        log.write(json.dumps({'ts': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'session_id': event.get('session_id', ''),
+        log.write(json.dumps({'ts': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'session_id': session_id,
                               'source': source, 'project': project, 'chars': len(text),
                               'ok': via != 'none', 'via': via}) + '\n')
 except OSError:
     pass
-if text:
+if antigravity:
+    print(json.dumps({'injectSteps': [{'systemMessage': {'systemMessage': text}}]} if text else {}))
+elif text:
     print(json.dumps({'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': text}}))

@@ -134,7 +134,13 @@ def locations(home):
         home / '.claude/hooks/agent-memory-recall.py': current / 'hooks/agent-memory-recall.py',
         home / '.claude/skills/dream-memory': current / 'skill/dream-memory',
         home / '.agents/skills/dream-memory': current / 'skill/dream-memory',
+        home / '.gemini/config/hooks/agent-memory-recall.py': current / 'hooks/agent-memory-recall.py',
     }
+
+
+def backfilled_links(home):
+    """Managed links added after earlier enrollments; absent on old installs, never overwritten if modified."""
+    return frozenset((home / '.gemini/config/hooks/agent-memory-recall.py',))
 
 
 def read_pointer(root, name):
@@ -253,8 +259,10 @@ def remove(path):
         path.unlink(missing_ok=True)
 
 
-def check_links(links):
+def check_links(links, allow_missing=()):
     for path, target in links.items():
+        if path in allow_missing and not path.exists() and not path.is_symlink():
+            continue
         if WINDOWS:
             if path.is_symlink():
                 unchanged = False
@@ -350,7 +358,7 @@ def enroll(home, approved_release=None):
         existing = json.loads(enrollment.read_text())
         if existing.get('protocol') not in (1, 2) or existing.get('origin') != origin:
             raise ValueError('Existing enrollment differs; inspect it before changing trust')
-        check_links(links)
+        check_links(links, allow_missing=backfilled_links(home))
     bundle = approved_bundle(config, origin, approved_release)
     release = stage(root, bundle, config)
     stop_legacy_timer(home)
@@ -390,10 +398,11 @@ def enroll(home, approved_release=None):
 
 def update(home, approved_release=None):
     root, links = locations(home)
+    backfilled = backfilled_links(home)
     enrollment = json.loads((root / 'enrollment.json').read_text())
     if enrollment.get('protocol') not in (1, 2):
         raise ValueError('Unsupported enrollment protocol')
-    check_links(links)
+    check_links(links, allow_missing=backfilled)
     config = home / '.config/agent-memory/client.json'
     bundle = approved_bundle(config, enrollment['origin'], approved_release)
     before = installed(root)
@@ -412,6 +421,10 @@ def update(home, approved_release=None):
     if WINDOWS:  # Rewrite launchers from this updater's template; they need not match the earlier one.
         for path, target in links.items():
             if path.suffix in ('.cmd', '.py'):
+                place(path, target)
+    else:
+        for path, target in links.items():
+            if path in backfilled and not path.exists() and not path.is_symlink():
                 place(path, target)
     atomic_file(root / 'enrollment.json', json.dumps({'protocol': 2, 'origin': enrollment['origin']}) + '\n')
     return receipt(root, release, before)

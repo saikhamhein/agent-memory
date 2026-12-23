@@ -1,6 +1,6 @@
 # Shared agent memory project
 
-A local memory store shared by Codex, Claude Code and DeepSeek Harness. See README.md for how it works and service/README.md for the API, install and tests.
+A local memory store shared by Codex, Claude Code, DeepSeek Harness and Antigravity. See README.md for how it works and service/README.md for the API, install and tests.
 
 - Run the tests listed in service/README.md. They use temporary stores; never point a test at the live store.
 - The service is the only writer. Sessions only suggest (`observe`); only a dream changes memories (`skill/dream-memory/SKILL.md`). Never edit the database or the mirror.

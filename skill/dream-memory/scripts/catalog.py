@@ -18,7 +18,7 @@ import sys
 import tempfile
 
 HASH = re.compile(r'[a-f0-9]{64}')
-PROVIDERS = {'codex', 'claude', 'deepseek'}
+PROVIDERS = {'codex', 'claude', 'deepseek', 'antigravity'}
 
 
 def scan(home):
@@ -34,6 +34,10 @@ def scan(home):
             variants = sorted(directory.glob('session.v*.jsonl*'), key=lambda p: int(p.name.split('.')[1][1:]))
             if variants:
                 paths.append(('deepseek', variants[-1]))
+    for directory in ('.gemini/antigravity/brain', '.gemini/antigravity-cli/brain', '.gemini/antigravity-ide/brain'):
+        root = home / directory
+        if root.exists():
+            paths.extend(('antigravity', p) for p in root.glob('*/.system_generated/logs/transcript.jsonl'))
     return sorted(paths, key=lambda x: (x[0], str(x[1])))
 
 

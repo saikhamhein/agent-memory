@@ -138,6 +138,24 @@ class CatalogTests(unittest.TestCase):
             self.assertEqual((result['unstable'], result['pending'], result['selected']), (1, 0, 0))
             self.assertEqual(module.catalog(home, out)['selected'], 1)
 
+    def test_scans_antigravity_compact_transcripts_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, root = Path(tmp) / 'home', Path(tmp) / 'root'
+            expected = []
+            for idx, iface in enumerate(('antigravity', 'antigravity-cli', 'antigravity-ide')):
+                logs = home / f'.gemini/{iface}/brain/conv-{idx}/.system_generated/logs'
+                logs.mkdir(parents=True)
+                compact = logs / 'transcript.jsonl'
+                compact.write_text('{"type":"USER_INPUT","content":"hello"}\n')
+                (logs / 'transcript_full.jsonl').write_text('{"type":"USER_INPUT","content":"full"}\n')
+                expected.append(('antigravity', str(compact.resolve())))
+            result = self.catalog('--home', str(home), '--root', str(root))
+            self.assertEqual((result['files'], result['selected']), (3, 3))
+            rows = json.loads(Path(result['sessions']).read_text())
+            self.assertEqual(sorted((r['source'], r['locator']) for r in rows), sorted(expected))
+            ack = self.catalog('--home', str(home), '--root', str(root), '--ack', result['sessions'])
+            self.assertEqual(ack['new_acknowledgements'], 3)
+
 
 class DocsTests(unittest.TestCase):
     """The skill and the daily prompt may only name commands that exist (X3, X23)."""
